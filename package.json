@@ -1,0 +1,58 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live: a real-time cricket match centre",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "frontend"
+  ],
+  "engines": {
+    "node": "^22.22.0 || >=24.11.0",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "dev": "npm run build:shared && concurrently --kill-others-on-fail --names api,web --prefix-colors yellow,green \"npm run dev -w @krikbuzz/backend\" \"npm run dev -w @krikbuzz/frontend\"",
+    "dev:backend": "npm run build:shared && npm run dev -w @krikbuzz/backend",
+    "dev:frontend": "npm run build:shared && npm run dev -w @krikbuzz/frontend",
+    "build": "npm run build:shared && npm run build:backend && npm run build:frontend",
+    "build:shared": "npm run build -w @krikbuzz/shared",
+    "build:backend": "npm run build -w @krikbuzz/backend",
+    "build:frontend": "npm run build -w @krikbuzz/frontend",
+    "typecheck": "npm run build:shared && npm run typecheck -w @krikbuzz/backend && npm run typecheck -w @krikbuzz/frontend",
+    "lint": "npm run build:shared && eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run build:shared && npm run test -w @krikbuzz/shared && npm run test -w @krikbuzz/backend && npm run test -w @krikbuzz/frontend",
+    "test:integration": "npm run build:shared && npm run test:integration -w @krikbuzz/backend",
+    "test:e2e": "npm run build && npm run test:e2e -w @krikbuzz/frontend",
+    "test:load": "npm run build:shared && npm run test:load -w @krikbuzz/backend --",
+    "test:load:chat": "npm run build:shared && npm run test:load:chat -w @krikbuzz/backend --",
+    "test:load:ai": "npm run build:shared && npm run test:load:ai -w @krikbuzz/backend --",
+    "moderation:verify": "npm run build:shared && npm run moderation:verify -w @krikbuzz/backend",
+    "ai:verify": "npm run build:shared && npm run ai:verify -w @krikbuzz/backend",
+    "user:set-role": "npm run build:shared && npm run user:set-role -w @krikbuzz/backend --",
+    "migration:run": "npm run build:shared && npm run migration:run -w @krikbuzz/backend",
+    "migration:revert": "npm run build:shared && npm run migration:revert -w @krikbuzz/backend",
+    "migration:show": "npm run build:shared && npm run migration:show -w @krikbuzz/backend"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@jest/globals": "^30.5.2",
+    "@swc/core": "^1.16.32",
+    "@swc/jest": "^0.2.39",
+    "@types/node": "^22.20.8",
+    "concurrently": "^10.1.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
+    "jest": "^30.5.2",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@krikbuzz/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API contracts shared by the Krikbuzz Live frontend and backend",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../../node_modules/jest/bin/jest.js"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}
