@@ -15,6 +15,8 @@
 
 To run one workspace's tests, add `-w`, for example `npm test -w @krikbuzz/frontend`.
 
+The latest recorded counts of the unit, integration and browser suites, and the commit and date they belong to, are in the [README](../README.md#test-results).
+
 ## Scoring and the simulator
 
 | What must hold                                                                                            | Where it is tested                                |

@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the system as of Phase 8 (G2, AI innings summaries) and the reasons behind its main decisions.
+This document describes the system as it is now, with M1–M7, G1 (Redis scaling across several API processes), G2 (AI innings summaries) and the persistent application shell, and the reasons behind its main decisions. It describes what is built. Where it recommends something that is not built, it says so, as in [Scaling limits and trade-offs](#scaling-limits-and-trade-offs).
 
 ## Overview
 
@@ -9,7 +9,8 @@ flowchart LR
   Browser["Browser<br/>React client"] -->|"/api, /ws"| Proxy["Same-origin proxy<br/>(Vite in development)"]
   Proxy --> API["NestJS API"]
   Proxy <--> Live["Live updates"]
-  subgraph Server["Server process"]
+  Proxy -->|"/api, /ws, to any process"| Peers["Other API processes<br/>(optional, the same modules)"]
+  subgraph Server["API process: one of one or more"]
     API
     Live
     Simulator["Simulator"]
@@ -45,9 +46,14 @@ flowchart LR
   Simulator -.->|"match has changed"| Live
   Predictions -.->|"match has changed"| Live
   Live -->|TypeORM| DB
+  Live <-.->|"change notices"| Redis[("Redis pub/sub, optional<br/>Socket.IO Redis adapter")]
+  Redis <-.->|"change notices"| Peers
+  Peers -->|TypeORM| DB
   Shared["packages/shared<br/>API contracts"] -.-> Browser
   Shared -.-> API
 ```
+
+**One process or several.** Every API process runs the same modules, shown here for one of them. Any number of them can run against one PostgreSQL database, behind a proxy that may send each request and each connection to any of them. They agree through PostgreSQL: a lease decides which one bowls, and AI jobs are leased row by row. Redis is optional and carries only notices that something has changed, never data, through the pub/sub of the Socket.IO Redis adapter. With it, a change reaches the clients of every process at once. Without it, or while it is down, each process finds the change in PostgreSQL within half a second. [Several server processes](#several-server-processes) has the details and the measurements.
 
 The repository uses npm workspaces. `@krikbuzz/shared` is compiled first because the other two workspaces import its build output; the root scripts take care of the order.
 
@@ -696,6 +702,12 @@ sequenceDiagram
 
 **State has two homes.** Data from the server belongs to TanStack Query, which handles caching, retries and refetching. State that exists only in the client, such as whether the mobile navigation is open, belongs to Redux Toolkit. Server data is not copied into Redux.
 
+**The application shell stays; only the page changes.** `AppShell` holds the header, the side navigation, the footer and the mobile navigation, and stays mounted on every route. Only `PageArea` ([`layout/PageArea.tsx`](frontend/src/layout/PageArea.tsx)), the `<main>` element around the route's page, changes with the address. The parts of the shell are memoised, so a change of page does not render them again, and the page keeps its vertical scrollbar, so short and long pages do not shift sideways.
+
+- A page that navigation brings in fades up from half opacity in 160 ms (`pageEntrance` in `theme/tokens.ts`), through the Web Animations API. It can be used at once, and nothing is mounted twice for the effect. The first page and visitors who ask for reduced motion get no fade.
+- A polite live region tells screen readers the title of the new page, as a full page load would. Focus stays where it was, such as on the link in the navigation.
+- The mobile navigation closes when the address changes.
+
 **One origin.** The client calls `/api` and `/ws` on its own origin and a proxy forwards the request. Vite does this in development; a reverse proxy should do it in production. To host the API on another origin instead, set `VITE_API_BASE_URL` and `CORS_ORIGINS`. The client then looks for `/ws` at the root of that origin.
 
 **The session is a token.** Redux holds the access token and nothing else about the user. Name and role always come from `GET /api/auth/me`, and if the API refuses the token, the client signs out. The role only decides what the menu says; the API decides what is allowed.
@@ -711,6 +723,8 @@ The token is kept in `localStorage`, so a login survives a reload. A script inje
 - `liveFeed.ts` holds the connection. It remembers the last number received, ignores repeated balls, and asks for the rest whenever it has to connect again. If the login has expired, it goes on as a visitor. It passes on balls together with the score that counts them, so commentary and scoreboard always match.
 - `snapshot.ts` adds the new balls to the known ones. If any were missing in between, it says so, and the page reads them from the API.
 - `useMatches.ts` connects both to the cache. A pushed update cancels API requests that are still on their way, because their answer would be older.
+
+**Pages hand the live connection on.** When one page replaces another, for example the list of matches after the match centre, the new page takes over the old page's connection if it asks for the same thing: the same API origin, match and token, predictions or not, and a `since` equal to the newest ball the connection has delivered. It then misses nothing, gets nothing twice, and the server sees no new connection. Closing waits for a microtask, so that the page that replaces the old one, which is set up in the same task, can take the connection first. A connection that no page takes over is closed then, before any timer runs. A connection that has been lost is not handed on, and a page that wants the chat, AI commentary or innings summaries always gets a connection of its own, because those have cursors of their own and a summary depends on the first score of its connection. The hand-over happens in the client alone (`liveFeed.ts`): the server and the `/ws` contract are the same as before.
 
 **Without a connection, the page asks the API every two seconds**, as long as it takes. The status beside the match says so, and changes back when the connection is there again. Only if the API fails too does the page say that updates have stopped, and it keeps the last score. The header reads the list of matches every 15 seconds to notice new ones.
 
@@ -749,6 +763,52 @@ A finished match is followed live only while its chat is open, so that new messa
 **Logging in leads back.** The login page returns to the page that sent the visitor there, for example to the predictions of a match.
 
 **Match filters live in the address**, so a filtered list can be shared, reloaded and linked to.
+
+## Scaling limits and trade-offs
+
+Each part below separates what the code does now (**Built**) from changes that would help at a larger scale but are not part of the code (**Recommended, not built**).
+
+### Database growth from the ball history
+
+**Built.** The demo match never stops, and every ball is a row: about 34,500 a day at one ball every 2.5 seconds, each with one row of AI commentary, and one summary for each innings. Nothing is deleted automatically. [docs/database.md](docs/database.md#old-rounds-of-the-demo-match) has a statement that deletes the balls of old rounds and is safe while the match runs; the innings stay, so nobody loses points. `GET /api/matches/:id/balls?since=` has no limit, because a client must be able to trust that nothing is missing. The server streams it in pages of 500, and live replays read blocks of up to 500 balls, so a long history costs time and network, not server memory.
+
+**Trade-off.** A client that asks for `since=0` on a long-running server gets the whole history, by design.
+
+**Recommended, not built.** Run the clean-up on a schedule, or partition the balls by round, and watch the size of the database.
+
+### Redis outage: fallback to database polling
+
+**Built.** Redis carries only notices that something has changed, and holds nothing that matters. When it is down, notices are dropped, not queued, and each process finds every change by polling PostgreSQL every half second, so clients of the other processes get it up to about half a second later (measured P50 248–270 ms, at most 559 ms). Scoring, the chat and the AI never wait for Redis. Each process reconnects by itself, and listened to Redis again 1.30–1.34 seconds after it came back. One process needs no Redis at all. See [Several server processes](#several-server-processes).
+
+**Trade-off.** The half-second poll runs whether Redis is up or not, as the safety net for lost notices. It costs each process a few small queries twice a second, however many clients it has. It grows with the number of processes, not of clients.
+
+**Recommended, not built.** Alert on the Redis lines in the logs, which name the kind of problem and never the address or password.
+
+### AI provider quotas and latency
+
+**Built.** Every AI feature uses Groq, and none of them holds up a ball: commentary and summary jobs are stored with the ball and the model is asked after the ball has been sent. When the model fails or the quota runs out, commentary and summaries wait, and those that cannot be written in time are marked unavailable instead of being made up. Ask the Match answers 503 or "I can't verify that from the available match data.", and the chat posts nothing, because its moderation fails closed. The adapter reads Groq's rate-limit headers and waits instead of collecting 429s. Summaries leave the last 20 requests of the day to Ask the Match.
+
+**Limits.** Groq's free plan allowed 100 requests a day and 8,000 tokens a minute on each model for the key used in development (22 December 2026), far below one request per ball at about 24 balls a minute. With `AI_COMMENTARY_MIN_INTERVAL_MS=12000`, lines come 10 to 25 seconds after their ball; without it, the daily quota lasts minutes. Summaries were stored 0.8 to 0.9 seconds after their innings ended in the measured run. The Ask model's timeout is 8 seconds, and a fan waits at most about 10 seconds for moderation. [docs/ai.md](docs/ai.md#limits-of-groqs-free-plan) has the numbers.
+
+**Recommended, not built.** For a public competition with commentary on every ball, use Groq's paid plan, as [docs/ai.md](docs/ai.md#known-limitations) says, and watch the quota that the rate-limit headers report.
+
+### WebSocket connections and horizontal scaling
+
+**Built.** Plain WebSocket and Socket.IO share `/ws`. Socket.IO's long polling is off, so no sticky sessions are needed: a client may reconnect to any process with its cursors and gets what it missed first. A slow client delays only itself, long replays share their work and run two blocks at a time, input above 4 KB closes the connection, and clients are pinged every 25 seconds.
+
+**Measured.** On one laptop with no network in between: 50 clients for 45 seconds with no ball missing and a P99 delay of 33 ms; 50 clients that each lost their connection about every 8 seconds, with nothing missing; 10 clients with a P99 of 152 ms while 50 others replayed 20,000 balls each; and two processes with Redis and 52 clients, with a ball P99 of 24–35 ms. No larger number of connections has been measured, and a public deployment adds its network delay.
+
+**Per process.** The login and signup limits are counted in memory, so each process allows that many attempts. The moderation cache is per process. The chat and Ask limits are in PostgreSQL and shared. Each process has its own PostgreSQL connection pool, whose size is not set in code, so the database's connection limit bounds how many processes can run.
+
+**Recommended, not built.** Run `npm run test:load -- --url <public address>` against the deployment with more clients, move the login limits to PostgreSQL or Redis before running many processes, and size the connection pools against PostgreSQL's limit.
+
+### One simulated match, and operations
+
+**Built.** The demo match is the one simulated match, created by a migration. The simulator bowls every match whose simulation is running, one ball each per interval, and a lease in PostgreSQL lets only one process bowl a match. A process that shuts down gives the lease back; if one crashes, another takes over when the lease runs out, after twice the interval. The running state is stored in the database, so the match carries on after a restart. Only an administrator can start or pause it, and there is no default administrator: one is made with `npm run user:set-role` by somebody who can reach the database.
+
+**What can be observed now.** `GET /api/health` says that the process is up and that the database was reachable when it started; it does not check the database on each request. The logs report a lasting simulator problem once and again when it is solved, a Redis problem once and `Works again`, and Groq failures by kind, never with the key, the prompt or the answer. There is no metrics endpoint.
+
+**Recommended, not built.** An outside check that calls `/api/health` and also sees `lastSequence` of `GET /api/matches/demo` rise, because a process can be up while no ball is bowled; alerts on the simulator and Redis log lines; and a watch on the database size and the Groq quota.
 
 ## Tooling decisions
 
