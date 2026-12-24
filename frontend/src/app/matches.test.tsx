@@ -80,6 +80,19 @@ function reply(url: string, params: { since?: number }): [number, unknown] {
   }
 }
 
+/** The fake API itself. */
+const answer: AxiosAdapter = (config) => {
+  if (isDown) {
+    return Promise.reject(new AxiosError('Network Error', AxiosError.ERR_NETWORK, config));
+  }
+  const [status, data] = reply(config.url ?? '', (config.params ?? {}) as { since?: number });
+  const headers = new AxiosHeaders();
+  const response: AxiosResponse = { data, status, statusText: '', headers, config };
+  return status < 400
+    ? Promise.resolve(response)
+    : Promise.reject(new AxiosError('Failed', undefined, config, undefined, response));
+};
+
 const requestsTo = (url: string) =>
   adapter.mock.calls.map(([config]) => config).filter((config) => config.url === url);
 
@@ -123,17 +136,7 @@ beforeEach(() => {
   });
   queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
   apiClient.defaults.adapter = adapter;
-  adapter.mockImplementation((config) => {
-    if (isDown) {
-      return Promise.reject(new AxiosError('Network Error', AxiosError.ERR_NETWORK, config));
-    }
-    const [status, data] = reply(config.url ?? '', (config.params ?? {}) as { since?: number });
-    const headers = new AxiosHeaders();
-    const response: AxiosResponse = { data, status, statusText: '', headers, config };
-    return status < 400
-      ? Promise.resolve(response)
-      : Promise.reject(new AxiosError('Failed', undefined, config, undefined, response));
-  });
+  adapter.mockImplementation(answer);
 });
 
 afterEach(() => {
@@ -588,6 +591,224 @@ describe('innings summaries', () => {
     await userEvent.click(within(article).getByRole('button', { name: 'Try again' }));
 
     await waitFor(() => expect(highlights(article)).toHaveLength(3));
+  });
+
+  describe('of an innings that ends while the page is connected', () => {
+    const SHOWN = HIGHLIGHTS.map(
+      ({ title, description }, index) => `${index + 1}${title}${description}`,
+    );
+    const READY_EVENT = {
+      type: 'innings:summary' as const,
+      matchId: 'demo',
+      inningsId: inningsId(1),
+      highlights: HIGHLIGHTS,
+      summarySeq: 4,
+    };
+    /** What the live connection does when a score shows that the first innings has ended. */
+    const endFirstInningsLive = () => {
+      endFirstInnings();
+      act(() => {
+        feeds[0]!.summaries!.onInningsEnd([inningsId(1)]);
+        feeds[0]!.onUpdate({ match, balls: history.slice(9) });
+      });
+    };
+    /** Gives a request that the page was about to make the time to be made. */
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const announcement = (article: HTMLElement) => within(article).getByRole('status');
+
+    it('say at once that the summary is being written, show it when it arrives, and never ask the API', async () => {
+      renderApp('/matches/demo');
+      const feed = await connect();
+      await screen.findByText('Ball number 9.');
+      const requests = adapter.mock.calls.length;
+
+      endFirstInningsLive();
+
+      const article = await card();
+      expect(
+        within(article).getByText('Writing three highlights from the scorecard…'),
+      ).toBeInTheDocument();
+      expect(announcement(article)).toHaveTextContent(
+        'The AI summary of Home Side, first innings is being written.',
+      );
+      expect(
+        within(article).getByText('Final score: 12 for 0 after 2.0 overs'),
+      ).toBeInTheDocument();
+      await settle();
+      expect(summaryRequests()).toEqual([]);
+
+      act(() => feed.summaries!.onEvent(READY_EVENT));
+
+      await waitFor(() => expect(highlights(article)).toEqual(SHOWN));
+      expect(announcement(article)).toHaveTextContent(
+        'The AI summary of Home Side, first innings is ready: three highlights.',
+      );
+      expect(feed.summaries!.since()).toBe(4);
+      await settle();
+      expect(summaryRequests()).toEqual([]);
+      expect(adapter).toHaveBeenCalledTimes(requests);
+    });
+
+    it('say that the innings has no summary when the connection says so, without asking the API', async () => {
+      renderApp('/matches/demo');
+      const feed = await connect();
+      await screen.findByText('Ball number 9.');
+      endFirstInningsLive();
+      const article = await card();
+
+      act(() =>
+        feed.summaries!.onEvent({
+          type: 'innings:summary:unavailable',
+          matchId: 'demo',
+          inningsId: inningsId(1),
+          summarySeq: 2,
+        }),
+      );
+
+      expect(
+        await within(article).findByText(
+          'No AI summary is available for this innings. Every figure is in the scorecard.',
+        ),
+      ).toBeInTheDocument();
+      expect(announcement(article)).toHaveTextContent(
+        'There is no AI summary of Home Side, first innings.',
+      );
+      expect(highlights(article)).toEqual([]);
+      expect(feed.summaries!.since()).toBe(2);
+      await settle();
+      expect(summaryRequests()).toEqual([]);
+    });
+
+    it('take a summary that arrives before the card is drawn', async () => {
+      renderApp('/matches/demo');
+      const feed = await connect();
+      await screen.findByText('Ball number 9.');
+      endFirstInnings();
+
+      act(() => {
+        feed.summaries!.onInningsEnd([inningsId(1)]);
+        feed.onUpdate({ match, balls: history.slice(9) });
+        feed.summaries!.onEvent(READY_EVENT);
+      });
+
+      const article = await card();
+      expect(highlights(article)).toEqual(SHOWN);
+      await settle();
+      expect(summaryRequests()).toEqual([]);
+    });
+
+    it('read the summary again once the connection is back, as it may have been written meanwhile', async () => {
+      renderApp('/matches/demo');
+      const feed = await connect();
+      await screen.findByText('Ball number 9.');
+      endFirstInningsLive();
+      const article = await card();
+      act(() => feed.onConnection('lost'));
+      summaries.set(inningsId(1), READY);
+      await settle();
+      expect(summaryRequests()).toEqual([]);
+
+      act(() => feed.onConnection('connected'));
+
+      await waitFor(() => expect(highlights(article)).toEqual(SHOWN));
+      expect(summaryRequests()).toHaveLength(1);
+    });
+  });
+
+  it('read from the API an innings that the first score after connecting shows over', async () => {
+    renderApp('/matches/demo');
+    const feed = await connect();
+    // The innings ended, and its summary was finished, just before the connection opened: the
+    // connection will not send that summary.
+    endFirstInnings(READY);
+
+    // The feed does not report the innings that its first score shows over.
+    act(() => feed.onUpdate({ match, balls: history.slice(9) }));
+
+    const article = await card();
+    await waitFor(() => expect(highlights(article)).toHaveLength(3));
+    expect(summaryRequests()).toHaveLength(1);
+  });
+
+  it('read from the API an innings that ended while the connection was away', async () => {
+    renderApp('/matches/demo');
+    const feed = await connect();
+    await screen.findByText('Ball number 9.');
+    act(() => feed.onConnection('lost'));
+    endFirstInnings(READY);
+
+    act(() => feed.onConnection('connected'));
+    // The first score after connecting. The feed does not report the innings that it shows over.
+    act(() => feed.onUpdate({ match, balls: history.slice(9) }));
+
+    const article = await card();
+    await waitFor(() => expect(highlights(article)).toHaveLength(3));
+    expect(summaryRequests()).toHaveLength(1);
+  });
+
+  it('are read from the API every five seconds while there is no connection, until settled', async () => {
+    jest.useFakeTimers();
+    const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+    try {
+      endFirstInnings();
+      renderApp('/matches/demo');
+      await wait(100);
+      act(() => feeds[0]!.onConnection('lost'));
+      const article = screen.getByRole('article', { name: 'Home Side · First innings' });
+      expect(
+        within(article).getByText('Writing three highlights from the scorecard…'),
+      ).toBeInTheDocument();
+      expect(summaryRequests()).toHaveLength(1);
+
+      await wait(5_000);
+      expect(summaryRequests()).toHaveLength(2);
+      summaries.set(inningsId(1), READY);
+      await wait(5_000);
+      expect(summaryRequests()).toHaveLength(3);
+      expect(highlights(article)).toHaveLength(3);
+      await wait(20_000);
+      expect(summaryRequests()).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('are not undone by an answer from the API that was on its way', async () => {
+    endFirstInnings();
+    renderApp('/matches/demo');
+    const article = await card();
+    await within(article).findByText('Writing three highlights from the scorecard…');
+    // From here on, an answer about the summary waits until the test lets it go.
+    const held: (() => void)[] = [];
+    adapter.mockImplementation((config) =>
+      config.url?.endsWith('/summary')
+        ? new Promise<AxiosResponse>((resolve, reject) =>
+            held.push(() => void answer(config).then(resolve, reject)),
+          )
+        : answer(config),
+    );
+    // The summary is read again when the connection opens.
+    const feed = await connect();
+    await waitFor(() => expect(held).toHaveLength(1));
+
+    act(() =>
+      feed.summaries!.onEvent({
+        type: 'innings:summary',
+        matchId: 'demo',
+        inningsId: inningsId(1),
+        highlights: HIGHLIGHTS,
+        summarySeq: 4,
+      }),
+    );
+    await waitFor(() => expect(highlights(article)).toHaveLength(3));
+    // The answer tells what the API knew before the summary was finished.
+    await act(async () => {
+      held[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(highlights(article)).toHaveLength(3);
+    expect(feed.summaries!.since()).toBe(4);
   });
 });
 

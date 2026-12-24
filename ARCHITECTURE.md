@@ -361,6 +361,8 @@ A new ball never goes to a client directly. It only wakes the loops, which find 
 
 **Joining in the right order closes the last gap.** A new client is registered first, and only then is the database asked for the newest ball. A ball committed before the question is part of the answer. One committed after it is announced to a client that is already registered.
 
+**The first state of the match is no older than the connection.** The channel keeps the last state of the match that it read, for the clients it already has. A new client is not sent that one first: it may have been read before a ball that was committed just before the client came. The first `match` message to a client comes from a read that began after the client was registered. So it counts every ball stored before the connection opened, and everything that a later `match` message adds happened while the client was connected. The match page relies on that for AI innings summaries.
+
 ### What a client can rely on
 
 | Guarantee                        | Why it holds                                                                                                                                    |
@@ -653,6 +655,8 @@ sequenceDiagram
 
 **A summary never overtakes the end of its innings.** The loop sends a summary only when the client has been sent the ball that ended the innings, and waits otherwise. A client that replays a whole match therefore sees each innings end before its summary.
 
+**What the connection does not send, the first state shows.** A client without `summarySince` is sent only the summaries finished after it connected. An innings that ended before that is over in its first `match` message, which counts every ball stored before the connection (see [the replay protocol](#the-replay-protocol)); the page reads the summaries of those innings from the API. An innings that ends in a later `match` message ended after the connection opened, so its summary is finished later too, and sent.
+
 **Only those who ask.** Clients that do not ask for `summaries` get exactly the messages they got before.
 
 ## Ask the Match
@@ -729,8 +733,15 @@ A finished match is followed live only while its chat is open, so that new messa
 
 **AI innings summaries ride on the same connection.** The match page adds `summaries` to the topics of the match's connection. The parts are in `features/summaries`:
 
-- `useInningsSummaries.ts` reads the summary of each closed innings once, then takes each `innings:summary` and `innings:summary:unavailable` event from the connection into the same cache. A summary that is ready or unavailable is never read again, and never replaced by an older answer. Without a connection, the pending ones are read every five seconds; after a lost connection, they are read again, and `summarySince` is the newest number the page has.
-- `summaryCards.ts` lists the closed innings, newest first, with their team, name and final score, all from the API.
+- `useInningsSummaries.ts` keeps, for each closed innings, only what the match does not say: the status, the highlights and `summarySeq`. While the page is connected, the connection alone tells it about an innings that ends. `liveFeed.ts` reports each innings that a score shows over for the first time (`onInningsEnd`), before that score, and the card says at once that the summary is being written. The `innings:summary` or `innings:summary:unavailable` event then settles it. The API is not asked, so the end of an innings sends no burst of requests from every page that follows the match. The API is read only for what the connection cannot bring:
+  - the innings that were over when the page was opened;
+  - those that the first score after connecting shows over, because they, and their summaries, may have been finished before the connection opened;
+  - the pending ones again once a connection opens, because a summary finished before it is not sent over it;
+  - the pending ones every five seconds while there is no connection.
+
+  A summary that is ready or unavailable is never read again, and never replaced by an answer that was on its way when it arrived. After a lost connection, `summarySince` is the newest number the page has.
+
+- `summaryCards.ts` lists the closed innings, newest first, with their team, name and final score, all from the match.
 - `InningsSummaries.tsx` shows each innings as a card above its scorecard, marked "AI summary": the three highlights, "Writing three highlights from the scorecard…" while it is pending, "No AI summary is available for this innings." when it is unavailable, and a way to try again if it could not be read. A status region tells screen readers when a summary arrives.
 
 **Ask the Match** is a page of its own (`/ask`, with `?match=` for a match). `useAskTheMatch.ts` sends the questions and keeps the conversation of each match for the browser session; a failed question is asked again in its place. `suggestions.ts` suggests only questions that the match data can answer at that moment, and `askProblem.ts` turns each refusal into a message, with a countdown after 429. The answer says whether it came from the match data or the data did not hold it.

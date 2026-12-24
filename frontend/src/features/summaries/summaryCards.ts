@@ -12,33 +12,43 @@ export const summaryKey = (matchId: string, inningsId: string) => [
   inningsId,
 ];
 
+/**
+ * What the page keeps of the AI summary of an innings. The card takes the team, the innings and
+ * the score from the match, so news from the live connection is all that a summary needs.
+ */
+export type SummaryNews = Pick<InningsAiSummary, 'status' | 'highlights' | 'summarySeq'>;
+
+/** An innings that the page saw end over the live connection, which brings its summary. */
+export const PENDING: SummaryNews = { status: 'pending', highlights: null, summarySeq: null };
+
+/** What the API answered, without what the page has from the match already. */
+export const toNews = ({ status, highlights, summarySeq }: InningsAiSummary): SummaryNews => ({
+  status,
+  highlights,
+  summarySeq,
+});
+
 /** Ready, or unavailable: the server has decided, and that never changes again. */
-export const isSettled = (summary: InningsAiSummary | undefined): boolean =>
+export const isSettled = (summary: SummaryNews | undefined): boolean =>
   summary?.status === 'ready' || summary?.status === 'unavailable';
 
 /**
  * Of what the page knows and what the API has just answered. An answer that was on its way
  * when the summary arrived live is older than that summary, and never takes its place.
  */
-export const newer = (
-  known: InningsAiSummary | undefined,
-  fetched: InningsAiSummary,
-): InningsAiSummary => (isSettled(known) && !isSettled(fetched) ? known! : fetched);
+export const newer = (known: SummaryNews | undefined, fetched: SummaryNews): SummaryNews =>
+  isSettled(known) && !isSettled(fetched) ? known! : fetched;
 
 /**
- * The summary with news from the live connection.
- * @returns undefined when the page has not read the innings yet: the API has it by now
+ * The summary with news from the live connection. The news says all that the card shows, so
+ * the API is not asked, also for an innings that the page has not read.
  */
-export function withEvent(
-  known: InningsAiSummary | undefined,
-  event: InningsSummaryEvent,
-): InningsAiSummary | undefined {
-  if (!known) return undefined;
+export function withEvent(known: SummaryNews | undefined, event: InningsSummaryEvent): SummaryNews {
   // Settled already: the news is not new.
-  if (isSettled(known)) return known;
+  if (isSettled(known)) return known!;
   return event.type === 'innings:summary'
-    ? { ...known, status: 'ready', highlights: event.highlights, summarySeq: event.summarySeq }
-    : { ...known, status: 'unavailable', highlights: null, summarySeq: event.summarySeq };
+    ? { status: 'ready', highlights: event.highlights, summarySeq: event.summarySeq }
+    : { status: 'unavailable', highlights: null, summarySeq: event.summarySeq };
 }
 
 /**
@@ -46,9 +56,7 @@ export function withEvent(
  * are numbered as they are settled, so every one that the page is still waiting for comes
  * after it.
  */
-export function throughOf(
-  summaries: readonly (InningsAiSummary | undefined)[],
-): number | undefined {
+export function throughOf(summaries: readonly (SummaryNews | undefined)[]): number | undefined {
   const numbers = summaries
     .filter(isSettled)
     .map((summary) => summary!.summarySeq)
@@ -76,7 +84,7 @@ export interface SummaryCard {
 
 /** The state of a summary query, as TanStack Query reports it. */
 export interface SummaryQuery {
-  data: InningsAiSummary | undefined;
+  data: SummaryNews | undefined;
   isError: boolean;
   refetch: () => unknown;
 }

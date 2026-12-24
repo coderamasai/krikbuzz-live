@@ -346,6 +346,47 @@ describe('MatchChannel', () => {
       expect(ballsOnly.story).toEqual(['1', '2', '3']);
     });
 
+    it('are no older than the client: the first counts every ball stored before it came', async () => {
+      source.last = 5;
+      const { link: first } = join(0, true);
+      await settle();
+      expect(first.story.at(-1)).toBe('match@5');
+      // A ball that may end an innings is stored, and the channel has not heard of it yet.
+      source.last = 6;
+
+      const { link } = join(5, true);
+      await settle();
+
+      // Not the score at 5 that the channel had, which shows that innings still going on: the
+      // client would take its end for something that happened while it was connected.
+      expect(link.story).toEqual(['6', 'match@6']);
+      expect(first.story.slice(-2)).toEqual(['6', 'match@6']);
+    });
+
+    it('do not come first from a read that began before the client came', async () => {
+      const { link: first } = join(0, true);
+      await settle();
+      let details = 0;
+      let late: FakeLink | undefined;
+      source.meanwhile = (query) => {
+        if (query !== 'detail' || (details += 1) !== 2) return;
+        // The score at 6 has been read. Before it reaches anybody, ball 7 is stored and a
+        // client comes.
+        source.last = 7;
+        late = join(6, true).link;
+      };
+      source.last = 6;
+      channel.changed();
+      await until(() => late?.story.at(-1) === 'match@7');
+
+      expect(late!.story).toEqual(['7', 'match@7']);
+      expect(first.story.filter((word) => word.startsWith('match'))).toEqual([
+        'match@0',
+        'match@6',
+        'match@7',
+      ]);
+    });
+
     it('never count a ball that the client has not got', async () => {
       const { link } = join(0, true);
       source.meanwhile = (query) => {

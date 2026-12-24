@@ -1,10 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { devices, expect, test, type APIRequestContext } from '@playwright/test';
+import {
+  devices,
+  expect,
+  test,
+  type APIRequestContext,
+  type WebSocketRoute,
+} from '@playwright/test';
 import {
   inningsAiSummarySchema,
   liveMessageSchema,
   matchDetailSchema,
+  type InningsAiSummary,
   type LiveMessage,
 } from '@krikbuzz/shared';
 import { testDatabaseUrl } from './test-database';
@@ -56,6 +63,12 @@ test('the AI summary of an innings appears by itself once the innings is over', 
   const received: LiveMessage[] = [];
   page.on('websocket', (socket) => {
     socket.on('framereceived', ({ payload }) => received.push(...messagesOf(payload)));
+  });
+  // Every summary that the page reads from the API.
+  const summaryReads: string[] = [];
+  page.on('request', (sent) => {
+    const { pathname } = new URL(sent.url());
+    if (pathname.endsWith('/summary')) summaryReads.push(pathname);
   });
   await page.goto('/matches/demo');
   await expect(page.getByRole('status', { name: 'Live updates' })).toHaveText(/Connected/);
@@ -126,6 +139,8 @@ test('the AI summary of an innings appears by itself once the innings is over', 
   );
   expect(overAt).toBeGreaterThanOrEqual(0);
   expect(overAt).toBeLessThan(summaryAt);
+  // The innings ended while the page was connected: the connection alone told it everything.
+  expect(summaryReads.filter((path) => path.includes(inningsId))).toEqual([]);
 
   // On a phone: the same card, nothing wider than the screen.
   const phone = await browser.newContext({ ...devices['Pixel 7'] });
@@ -181,4 +196,82 @@ test('a summary is read from the API when the page is opened after it was writte
   // A settled summary is not read again while the page is open.
   await page.waitForTimeout(1_000);
   expect(summaryRequests).toBe(1);
+});
+
+test('a summary finished while the page had no connection is there once it is back', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const headers = await createAdmin(request);
+  await request.post('/api/matches/demo/simulate', { headers, data: { action: 'stop' } });
+  const before = await readMatch(request);
+  const closedBefore = new Set(before.innings.filter(({ closed }) => closed).map(({ id }) => id));
+
+  // The page reaches the server only while its network is up: live, and through the API.
+  let isUp = true;
+  let connection: WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/ws\/\?/, (route) => {
+    if (!isUp) return void route.close();
+    route.connectToServer();
+    connection = route;
+  });
+  await page.route('**/api/matches/demo**', (route) => (isUp ? route.continue() : route.abort()));
+  await page.goto('/matches/demo');
+  const status = page.getByRole('status', { name: 'Live updates' });
+  await expect(status).toHaveText('Connected');
+
+  isUp = false;
+  await connection!.close();
+  await expect(status).toHaveText(/Reconnecting/);
+
+  // A first innings ends, and its summary is finished, while the page hears nothing.
+  await request.post('/api/matches/demo/simulate', { headers, data: { action: 'start' } });
+  let inningsId = '';
+  await expect
+    .poll(
+      async () => {
+        const first = (await readMatch(request)).innings.find(
+          ({ number, closed, id }) => number === 1 && closed && !closedBefore.has(id),
+        );
+        inningsId = first?.id ?? '';
+        return inningsId;
+      },
+      { intervals: [25], timeout: 60_000 },
+    )
+    .not.toBe('');
+  await request.post('/api/matches/demo/simulate', { headers, data: { action: 'stop' } });
+  let stored: InningsAiSummary | undefined;
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get(`/api/matches/demo/innings/${inningsId}/summary`);
+        stored = inningsAiSummarySchema.parse(await response.json());
+        return stored.status;
+      },
+      { intervals: [250], timeout: 30_000 },
+    )
+    .toMatch(/^(ready|unavailable)$/);
+  const match = await readMatch(request);
+  const innings = match.innings.find(({ id }) => id === inningsId)!;
+  const team = match.teams.find(({ id }) => id === innings.battingTeamId)!;
+
+  // The network is back.
+  isUp = true;
+  await expect(status).toHaveText('Connected', { timeout: 15_000 });
+
+  const card = page.getByRole('article', { name: `${team.name} · First innings` });
+  if (stored!.status === 'ready') {
+    await expect(card.getByRole('listitem')).toHaveText(
+      stored!.highlights!.map(
+        ({ title, description }, index) => `${index + 1}${title}${description}`,
+      ),
+    );
+  } else {
+    await expect(
+      card.getByText(
+        'No AI summary is available for this innings. Every figure is in the scorecard.',
+      ),
+    ).toBeVisible();
+  }
 });

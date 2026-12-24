@@ -1,5 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
 import {
   DEMO_MATCH_ID,
   inningsAiSummarySchema,
@@ -12,6 +21,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { UnconfiguredLanguageModel } from '../../src/ai/language-model.js';
 import { MatchChanges } from '../../src/matches/match-changes.service.js';
+import { MatchesService } from '../../src/matches/matches.service.js';
 import {
   enqueueInningsSummary,
   InningsSummaryJobs,
@@ -775,6 +785,48 @@ describe('AI innings summaries', () => {
       expect(client.balls).toEqual(Array.from({ length: 16 }, (_, index) => index + 1));
       await expectBallFirst(client);
     });
+
+    it.each(transports)(
+      'shows the end of an innings in the first score of a client that connects just after it, over %s',
+      async (_name, connectTo) => {
+        // Somebody follows the match, so the server knows its score already.
+        const first = await connect(connectTo, { include: 'match,summaries' });
+        await bowlAll(app, ALL_OUT.slice(0, -1));
+        await until('the score after 15 balls', () =>
+          first.messages.some(
+            (message) => message.type === 'match' && message.match.lastSequence === 15,
+          ),
+        );
+        // The ball that ends the innings, the last wicket of ALL_OUT, is stored, and the server
+        // does not hear of it: it is not announced, and the check for missed changes finds
+        // nothing new.
+        const matches = app.get(MatchesService);
+        const known = await matches.versions([DEMO_MATCH_ID]);
+        const versions = jest.spyOn(matches, 'versions').mockResolvedValue(known);
+        try {
+          await dataSource.transaction((manager) => bowlWith(app, manager, wicket));
+          // Its summary is finished before the next client connects, which is sent only the
+          // summaries finished after that.
+          const [row] = await settled(1);
+          const late = await connect(connectTo, { include: 'match,summaries', since: 15 });
+          await until('a score', () => late.messages.some(({ type }) => type === 'match'));
+          await sleep(600);
+
+          const scores = late.messages.flatMap((message) =>
+            message.type === 'match' ? [message.match] : [],
+          );
+          // The first score already shows the innings over, so the client reads its summary from
+          // the API instead of waiting for news that will not come.
+          expect(scores[0]).toMatchObject({ lastSequence: 16 });
+          expect(scores[0]!.innings).toContainEqual(
+            expect.objectContaining({ id: row!.innings_id, closed: true }),
+          );
+          expect(late.summaryEvents).toEqual([]);
+        } finally {
+          versions.mockRestore();
+        }
+      },
+    );
 
     it('tells the client when an innings will have no summary', async () => {
       model.respond = () => FakeLanguageModel.unavailable('HTTP 401', false);

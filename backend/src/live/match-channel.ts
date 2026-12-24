@@ -19,6 +19,13 @@ export class LiveClient {
   isClosed = false;
   /** The last match message that was sent. */
   match: MatchMessage | null = null;
+  /**
+   * The first read of the match that began after the client came. A match message from an
+   * earlier read may not count a ball that was stored before the client came, and the client
+   * would then take what that ball did, such as the end of an innings, for news that happened
+   * while it was connected.
+   */
+  firstRead = 0;
   private wake: (() => void) | null = null;
   /** Told when the cursor moves, such as the commentary that waits for its ball. */
   private readonly watchers = new Set<() => void>();
@@ -82,6 +89,10 @@ export class MatchChannel {
   private readonly history = new HistoryBlocks((after, upTo) => this.readHistory(after, upTo));
   /** What the match looked like at the last change, if a client wants to know. */
   private match: MatchMessage | null = null;
+  /** How many reads have begun. */
+  private reads = 0;
+  /** The read that `match` was last read in. */
+  private matchRead = 0;
   private hasNews = false;
   private isReading = false;
 
@@ -106,6 +117,8 @@ export class MatchChannel {
    */
   add(link: ClientLink, since: number, wantsMatch: boolean): LiveClient {
     const client = new LiveClient(link, since, wantsMatch);
+    // Not a read that is going on: it may have asked before the client came.
+    client.firstRead = this.reads + 1;
     this.clients.add(client);
     void this.serve(client);
     this.changed();
@@ -136,9 +149,11 @@ export class MatchChannel {
     const task = `reading match ${this.matchId}`;
     while (this.hasNews && !this.isEmpty) {
       this.hasNews = false;
+      this.reads += 1;
+      const read = this.reads;
       try {
         await this.readBalls();
-        await this.readMatch();
+        await this.readMatch(read);
         this.problems.worked(task);
       } catch (error) {
         this.hasNews = true;
@@ -168,7 +183,7 @@ export class MatchChannel {
     return Math.max(0, (version?.lastSequence ?? 0) - RECENT_BALLS);
   }
 
-  private async readMatch(): Promise<void> {
+  private async readMatch(read: number): Promise<void> {
     if (![...this.clients].some(({ wantsMatch }) => wantsMatch)) {
       this.match = null;
       return;
@@ -178,6 +193,7 @@ export class MatchChannel {
     if (!isDeepStrictEqual(match, this.match?.match)) {
       this.match = { type: 'match', matchId: this.matchId, match };
     }
+    this.matchRead = read;
     // A ball was stored since the balls were read. The clients get it first.
     if (match.lastSequence > (this.head ?? 0)) this.hasNews = true;
     this.notifyAll();
@@ -229,12 +245,16 @@ export class MatchChannel {
     return this.recent.slice(cursor - oldest.seq + 1);
   }
 
-  /** A match message must not count a ball that the client has not been sent. */
-  private hasNewMatchFor({ wantsMatch, match, cursor }: LiveClient): boolean {
+  /**
+   * A match message must not count a ball that the client has not been sent, and the first one
+   * must count every ball that was stored before the client came.
+   */
+  private hasNewMatchFor({ wantsMatch, match, cursor, firstRead }: LiveClient): boolean {
     return (
       wantsMatch &&
       this.match !== null &&
       this.match !== match &&
+      this.matchRead >= firstRead &&
       this.match.match.lastSequence <= cursor
     );
   }

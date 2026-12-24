@@ -76,6 +76,7 @@ export function useLiveFeeds(feeds: LiveFeeds): void {
   const wantsCommentary = commentary !== undefined;
   const summarySince = useEffectEvent(() => summaries?.since());
   const receiveSummary = useEffectEvent((event: InningsSummaryEvent) => summaries?.onEvent(event));
+  const endInnings = useEffectEvent((inningsIds: string[]) => summaries?.onInningsEnd(inningsIds));
   const wantsSummaries = summaries !== undefined;
   // The IDs consist of letters, digits and dashes.
   const list = matchIds.join();
@@ -96,7 +97,11 @@ export function useLiveFeeds(feeds: LiveFeeds): void {
           ? { since: () => commentarySince(), onEvent: (event) => receiveCommentary(event) }
           : undefined,
         summaries: wantsSummaries
-          ? { since: () => summarySince(), onEvent: (event) => receiveSummary(event) }
+          ? {
+              since: () => summarySince(),
+              onEvent: (event) => receiveSummary(event),
+              onInningsEnd: (inningsIds) => endInnings(inningsIds),
+            }
           : undefined,
         onConnection: (connection) =>
           setConnections((current) => ({ ...current, [matchId]: connection })),

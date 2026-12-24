@@ -5,7 +5,9 @@ import {
   closedInnings,
   isSettled,
   newer,
+  PENDING,
   throughOf,
+  toNews,
   toSummaryCards,
   toSummaryState,
   withEvent,
@@ -55,6 +57,11 @@ describe('the summary of an innings', () => {
     expect(newer(undefined, fetched)).toBe(fetched);
   });
 
+  it('keeps of an answer from the API only what the match does not say', () => {
+    expect(toNews(READY)).toEqual({ status: 'ready', highlights: HIGHLIGHTS, summarySeq: 4 });
+    expect(toNews(summary())).toEqual(PENDING);
+  });
+
   it('takes the highlights that arrive live, once', () => {
     const event = {
       type: 'innings:summary' as const,
@@ -63,12 +70,13 @@ describe('the summary of an innings', () => {
       highlights: HIGHLIGHTS,
       summarySeq: 4,
     };
-    const pending = summary();
+    const pending = toNews(summary());
 
     const ready = withEvent(pending, event);
 
-    expect(ready).toEqual({ ...pending, status: 'ready', highlights: HIGHLIGHTS, summarySeq: 4 });
+    expect(ready).toEqual({ status: 'ready', highlights: HIGHLIGHTS, summarySeq: 4 });
     expect(withEvent(ready, { ...event, highlights: [...HIGHLIGHTS].reverse() })).toBe(ready);
+    expect(withEvent(toNews(UNAVAILABLE), event)).toEqual(toNews(UNAVAILABLE));
   });
 
   it('learns live that an innings has no summary, and makes none up', () => {
@@ -79,10 +87,10 @@ describe('the summary of an innings', () => {
       summarySeq: 5,
     });
 
-    expect(unavailable).toMatchObject({ status: 'unavailable', highlights: null, summarySeq: 5 });
+    expect(unavailable).toEqual({ status: 'unavailable', highlights: null, summarySeq: 5 });
   });
 
-  it('leaves an innings that the page has not read to the API', () => {
+  it('needs nothing but the live news, also for an innings that the page has not read', () => {
     expect(
       withEvent(undefined, {
         type: 'innings:summary:unavailable',
@@ -90,7 +98,16 @@ describe('the summary of an innings', () => {
         inningsId: inningsId(1),
         summarySeq: 5,
       }),
-    ).toBeUndefined();
+    ).toEqual({ status: 'unavailable', highlights: null, summarySeq: 5 });
+    expect(
+      withEvent(undefined, {
+        type: 'innings:summary',
+        matchId: 'demo',
+        inningsId: inningsId(1),
+        highlights: HIGHLIGHTS,
+        summarySeq: 4,
+      }),
+    ).toEqual({ status: 'ready', highlights: HIGHLIGHTS, summarySeq: 4 });
   });
 
   it('goes on from the newest settled summary that the page has', () => {
@@ -132,6 +149,10 @@ describe('the summary cards of a match', () => {
   it('say what is known, and nothing that is not', () => {
     const refetch = jest.fn();
     expect(toSummaryState({ data: summary(), isError: false, refetch })).toEqual({
+      status: 'pending',
+    });
+    // An innings that the page saw end over the live connection.
+    expect(toSummaryState({ data: PENDING, isError: false, refetch })).toEqual({
       status: 'pending',
     });
     expect(

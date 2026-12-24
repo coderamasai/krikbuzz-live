@@ -11,7 +11,7 @@ import type {
 import { Server, type Socket } from 'socket.io';
 import { chatMessage } from '../chat/chat.fixtures';
 import { liveFeed, type FeedOptions } from './liveFeed';
-import { apiBall, apiMatch } from './matches.fixtures';
+import { apiBall, apiMatch, AWAY, HOME } from './matches.fixtures';
 import type { MatchSnapshot } from './snapshot';
 
 /** The feed against a real Socket.IO server, over a real connection. */
@@ -208,7 +208,7 @@ describe('live feed', () => {
   it('asks for innings summaries after the one up to which the page has every one', async () => {
     follow({
       commentary: { since: () => 12, onEvent: () => undefined },
-      summaries: { since: () => 3, onEvent: () => undefined },
+      summaries: { since: () => 3, onEvent: () => undefined, onInningsEnd: () => undefined },
     });
     await until(() => sockets.length === 1);
 
@@ -226,7 +226,11 @@ describe('live feed', () => {
     follow({
       onPrediction: (message) => news.push(message),
       commentary: { since: () => undefined, onEvent: (event) => lines.push(event) },
-      summaries: { since: () => undefined, onEvent: (event) => events.push(event) },
+      summaries: {
+        since: () => undefined,
+        onEvent: (event) => events.push(event),
+        onInningsEnd: () => undefined,
+      },
     });
     await until(() => sockets.length === 1);
     expect(attempts[0]!.query).not.toHaveProperty('summarySince');
@@ -269,7 +273,13 @@ describe('live feed', () => {
 
   it('refuses an innings summary that does not keep to the contract', async () => {
     const events: InningsSummaryEvent[] = [];
-    follow({ summaries: { since: () => undefined, onEvent: (event) => events.push(event) } });
+    follow({
+      summaries: {
+        since: () => undefined,
+        onEvent: (event) => events.push(event),
+        onInningsEnd: () => undefined,
+      },
+    });
     await until(() => sockets.length === 1);
     await until(() => connections.includes('connected'));
 
@@ -283,6 +293,68 @@ describe('live feed', () => {
     await until(() => connections.at(-1) === 'lost');
 
     expect(events).toEqual([]);
+  });
+
+  it('tells which innings end while it is connected, before their score, and not those before', async () => {
+    const news: string[] = [];
+    const id = (digit: number) => `00000000-0000-4000-8000-00000000008${digit}`;
+    const innings = (number: number, digit: number, closed: boolean) => ({
+      id: id(digit),
+      number,
+      battingTeamId: number === 1 ? HOME.id : AWAY.id,
+      runs: 0,
+      wickets: 0,
+      legalBalls: 0,
+      overs: '0.0',
+      runRate: null,
+      target: null,
+      closed,
+    });
+    const sendScore = (balls: number, ...played: ReturnType<typeof innings>[]) =>
+      sockets.at(-1)!.emit('message', {
+        type: 'match',
+        matchId: 'demo',
+        match: apiMatch(balls, { innings: played }),
+      });
+    follow({
+      onUpdate: ({ match }) => news.push(`score ${match.lastSequence}`),
+      summaries: {
+        since: () => undefined,
+        onEvent: () => undefined,
+        onInningsEnd: (inningsIds) => news.push(`ended ${inningsIds.join()}`),
+      },
+    });
+    await until(() => sockets.length === 1);
+
+    // The first score after connecting counts balls from before: its first innings is not news.
+    sendScore(26, innings(1, 1, true), innings(2, 2, false));
+    sendScore(27, innings(1, 1, true), innings(2, 2, true));
+    sendScore(28, innings(1, 1, true), innings(2, 2, true));
+    // The next round has innings of its own.
+    sendScore(29, innings(1, 3, false));
+    sendScore(30, innings(1, 3, true), innings(2, 4, false));
+    await until(() => news.length === 7);
+    sockets[0]!.conn.close();
+    await until(() => sockets.length === 2);
+    // The second innings ended while the feed was away: only the API knows about its summary.
+    sendScore(31, innings(1, 3, true), innings(2, 4, true));
+    sendScore(32, innings(1, 5, false));
+    sendScore(33, innings(1, 5, true), innings(2, 6, false));
+    await until(() => news.length === 11);
+
+    expect(news).toEqual([
+      'score 26',
+      `ended ${id(2)}`,
+      'score 27',
+      'score 28',
+      'score 29',
+      `ended ${id(3)}`,
+      'score 30',
+      'score 31',
+      'score 32',
+      `ended ${id(5)}`,
+      'score 33',
+    ]);
   });
 
   it('hands over balls together with the score that counts them', async () => {

@@ -50,6 +50,14 @@ export interface SummaryFeedOptions {
   since: () => number | undefined;
   /** Each summary, or the news that an innings has none, once and in the order they were finished. */
   onEvent: (event: InningsSummaryEvent) => void;
+  /**
+   * The innings that end while the connection is open, before the score that shows it. Their
+   * summaries are finished later, so the connection brings them. Not the innings that the first
+   * score after connecting shows over: they may have ended before the connection opened, and
+   * their summaries been finished then too, which only the API has. The server's first score
+   * counts every ball stored before the connection opened, so that nothing else can have.
+   */
+  onInningsEnd: (inningsIds: string[]) => void;
 }
 
 export interface FeedOptions {
@@ -105,6 +113,11 @@ function open(options: FeedOptions): () => void {
   let lastCommentary: number | undefined;
   /** The newest innings summary news that arrived over this feed. */
   let lastSummary: number | undefined;
+  /**
+   * The innings that the last score over this connection showed over. Null until the first score
+   * after connecting, which counts balls from before the connection opened.
+   */
+  let endedInnings: ReadonlySet<string> | null = null;
   /** Balls that wait for the state of the match that counts them. */
   let waiting: MatchBall[] = [];
   let isGuest = options.token === null;
@@ -148,8 +161,12 @@ function open(options: FeedOptions): () => void {
   };
 
   socket.io.on('reconnect_attempt', askForTheRest);
-  socket.on('connect', () => onConnection('connected'));
+  socket.on('connect', () => {
+    endedInnings = null;
+    onConnection('connected');
+  });
   socket.on('disconnect', () => {
+    endedInnings = null;
     onConnection('lost');
     // Socket.IO connects again by itself, unless it was the server that ended the session.
     if (!socket.active) connectLater();
@@ -207,6 +224,13 @@ function open(options: FeedOptions): () => void {
       return;
     }
     const { match } = message;
+    if (summaries) {
+      const before = endedInnings;
+      const ended = match.innings.filter(({ closed }) => closed).map(({ id }) => id);
+      endedInnings = new Set(ended);
+      const justEnded = before === null ? [] : ended.filter((id) => !before.has(id));
+      if (justEnded.length > 0) summaries.onInningsEnd(justEnded);
+    }
     const isCounted = ({ sequence }: MatchBall) => sequence <= match.lastSequence;
     onUpdate({ match, balls: waiting.filter(isCounted) });
     waiting = waiting.filter((ball) => !isCounted(ball));
