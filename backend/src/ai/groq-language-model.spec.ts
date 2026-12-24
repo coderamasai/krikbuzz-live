@@ -142,8 +142,10 @@ describe('GroqLanguageModel', () => {
     });
   });
 
-  it('pauses until the reset when the daily requests are used up', async () => {
-    answers.push(() => completion('{}', { headers: limits('0', '14m24s') }));
+  it('pauses until the next request is back when the daily requests are used up', async () => {
+    // What Groq said on 24 December 2026 when the last of 100 was used: all of them are back
+    // in a day, which is one every 14m24s. Its 429 said the same: Retry-After 864.
+    answers.push(() => completion('{}', { headers: limits('0', '24h0m0s') }));
     const groq = model();
 
     await groq.complete(REQUEST);
@@ -152,6 +154,45 @@ describe('GroqLanguageModel', () => {
     expect(groq.lastQuota).toEqual({ remainingRequests: 0, remainingTokens: 7000 });
     now += 864_001;
     expect(groq.pausedUntil()).toBe(0);
+  });
+
+  it('pauses for the whole reset when Groq does not say how many requests a day are allowed', async () => {
+    const headers: Record<string, string> = limits('0', '24h0m0s');
+    delete headers['x-ratelimit-limit-requests'];
+    answers.push(() => completion('{}', { headers }));
+    const groq = model();
+
+    await groq.complete(REQUEST);
+
+    expect(groq.pausedUntil()).toBe(now + 86_400_000);
+  });
+
+  it('pauses for a minute when Groq does not say when the requests come back', async () => {
+    const headers: Record<string, string> = limits('0');
+    delete headers['x-ratelimit-reset-requests'];
+    answers.push(() => completion('{}', { headers }));
+    const groq = model();
+
+    await groq.complete(REQUEST);
+
+    expect(groq.pausedUntil()).toBe(now + 60_000);
+  });
+
+  it('pauses after the last request until Groq gives back more than the reserved ones', async () => {
+    answers.push(() => completion('{}', { headers: limits('0', '24h0m0s') }));
+    const groq = new GroqLanguageModel({
+      apiKey: API_KEY,
+      model: MODEL,
+      timeoutMs: 2_000,
+      reservedRequests: 20,
+      fetch,
+      now: () => now,
+    });
+
+    await groq.complete(REQUEST);
+
+    // 21 requests at one every 14m24s.
+    expect(groq.pausedUntil()).toBe(now + 21 * 864_000);
   });
 
   it('leaves the reserved requests to others, pausing until one more has come back', async () => {
@@ -218,6 +259,30 @@ describe('GroqLanguageModel', () => {
     expect(error).toMatchObject({ reason: 'HTTP 429', isTemporary: true, retryAfterMs: 12_000 });
     expect(groq.pausedUntil()).toBe(now + 12_000);
     expect(calls).toHaveLength(1);
+  });
+
+  it('pauses for Retry-After, not the whole day, when 429 says the daily requests are used up', async () => {
+    // Groq's answer of 24 December 2026, without the organization that it named.
+    answers.push(() =>
+      failure(
+        429,
+        {
+          error: {
+            message:
+              'Rate limit reached for model `openai/gpt-oss-20b` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s.',
+            type: 'requests',
+            code: 'rate_limit_exceeded',
+          },
+        },
+        { 'retry-after': '864', ...limits('0', '24h0m0s') },
+      ),
+    );
+    const groq = model();
+
+    const error = await failureOf(groq.complete(REQUEST));
+
+    expect(error).toMatchObject({ reason: 'HTTP 429', isTemporary: true, retryAfterMs: 864_000 });
+    expect(groq.pausedUntil()).toBe(now + 864_000);
   });
 
   it.each([

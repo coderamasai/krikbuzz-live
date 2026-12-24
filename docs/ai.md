@@ -42,7 +42,7 @@ Groq's rate-limit headers reported these limits for the key used during developm
 | `openai/gpt-oss-20b`  | 100            | 8,000           |
 | `openai/gpt-oss-120b` | 100            | 8,000           |
 
-**These limits are far below one request per ball.** The simulator bowls about 24 balls a minute. The adapter reads Groq's headers after every answer and stops asking before the quota is gone, so the commentary waits rather than collecting 429s. Two settings make the free plan last:
+**These limits are far below one request per ball.** The simulator bowls about 24 balls a minute. The adapter reads Groq's headers after every answer and stops asking before the quota is gone, so the commentary waits rather than collecting 429s. Groq gives requests back one at a time over the day, so once the last one is used the wait is for the next one, about 14 minutes with 100 a day, not for the whole day. That is longer than a line stays live, so the balls of that wait are marked unavailable at once instead of showing "being written" for 10 minutes. Two settings make the free plan last:
 
 - `AI_COMMENTARY_MIN_INTERVAL_MS` spaces the requests out. The balls bowled in between are written together, up to 8 in one request. With `12000`, a running match needs about 5 requests a minute, 300 an hour.
 - `AI_COMMENTARY=off` writes no commentary at all. Balls are bowled and sent exactly as before, and each one's commentary is marked unavailable.
@@ -70,15 +70,16 @@ Groq's rate-limit headers reported these limits for the key used during developm
 
 ### Retries
 
-| Failure                                                               | What happens                                                                 |
-| --------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Timeout, connection error, 408, 409, 5xx, JSON that breaks the schema | Tried again after 2 s, then 4 s, and so on up to 60 s                        |
-| 429                                                                   | Tried again once Groq's wait is over, and nobody asks the model until then   |
-| No line for a ball in the answer, or a line that the check rejects    | Tried again after 2 s: the model may do better the next time                 |
-| Any other refusal, such as 401, 403 or 404                            | `unavailable` at once: asking again would not help                           |
-| 3 attempts used, or the ball is older than 10 minutes                 | `unavailable`, with the reason in `last_error`                               |
-| A server process stops while it holds a job                           | Another process takes the job over when its lease of 120 s ends              |
-| Groq's headers say the quota is almost used up                        | Nobody asks until the time that Groq gave; then the jobs go on, oldest first |
+| Failure                                                                | What happens                                                                 |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Timeout, connection error, 408, 409, 5xx, JSON that breaks the schema  | Tried again after 2 s, then 4 s, and so on up to 60 s                        |
+| 429                                                                    | Tried again once Groq's wait is over, and nobody asks the model until then   |
+| No line for a ball in the answer, or a line that the check rejects     | Tried again after 2 s: the model may do better the next time                 |
+| Any other refusal, such as 401, 403 or 404                             | `unavailable` at once: asking again would not help                           |
+| 3 attempts used, or the ball is older than 10 minutes                  | `unavailable`, with the reason in `last_error`                               |
+| Groq's quota is back only after the ball will be older than 10 minutes | `unavailable` at once, with `quota used up` in `last_error`                  |
+| A server process stops while it holds a job                            | Another process takes the job over when its lease of 120 s ends              |
+| Groq's headers say the quota is almost used up                         | Nobody asks until the time that Groq gave; then the jobs go on, oldest first |
 
 An `unavailable` line is final. The interface says "Not available for this ball." and nothing is written in its place.
 

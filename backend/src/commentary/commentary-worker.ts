@@ -20,7 +20,12 @@ import type { Env } from '../config/env.js';
 import { MatchChanges } from '../matches/match-changes.service.js';
 import { readBallFacts } from './ball-facts.js';
 import { checkCommentaryLine } from './commentary-check.js';
-import { CommentaryJobs, type ClaimedJob, type JobOutcome } from './commentary-jobs.js';
+import {
+  CommentaryJobs,
+  type ClaimedJob,
+  type JobOutcome,
+  type OverdueJob,
+} from './commentary-jobs.js';
 import { commentaryRequest, readCommentaryAnswer } from './commentary-prompt.js';
 
 /** Most balls in one request. A backlog is caught up on in few requests, which saves quota. */
@@ -115,13 +120,19 @@ export class CommentaryWorker implements OnApplicationBootstrap, BeforeApplicati
 
   /** @returns whether there may be more to do right away */
   private async step(): Promise<boolean> {
+    const pausedUntil = this.isOff ? 0 : this.model.pausedUntil();
+    const pauseMs = Math.max(0, pausedUntil - Date.now());
     const gaveUp = await this.giveUp(
-      this.jobs.overdue(COMMENTARY_ATTEMPTS, COMMENTARY_EXPIRY_SECONDS, this.isOff),
+      this.jobs.overdue(
+        COMMENTARY_ATTEMPTS,
+        COMMENTARY_EXPIRY_SECONDS,
+        this.isOff,
+        pauseMs / 1_000,
+      ),
     );
     if (this.isOff) return gaveUp;
-    const pausedUntil = this.model.pausedUntil();
     if (pausedUntil > Date.now()) {
-      // The quota is used up. Jobs wait, and those that wait too long are given up on.
+      // The quota is used up. Jobs wait, unless they would be too old by the time it is back.
       await this.nap(Math.min(pausedUntil - Date.now(), POLL_MS * 5));
       return false;
     }
@@ -142,7 +153,7 @@ export class CommentaryWorker implements OnApplicationBootstrap, BeforeApplicati
     return true;
   }
 
-  private async giveUp(found: Promise<ClaimedJob[]>): Promise<boolean> {
+  private async giveUp(found: Promise<OverdueJob[]>): Promise<boolean> {
     const jobs = await found;
     const finished = new Set<string>();
     for (const job of jobs) {
@@ -150,7 +161,9 @@ export class CommentaryWorker implements OnApplicationBootstrap, BeforeApplicati
         ? 'commentary is off'
         : job.attempts >= COMMENTARY_ATTEMPTS
           ? 'out of attempts'
-          : 'expired';
+          : job.isExpired
+            ? 'expired'
+            : 'quota used up';
       const outcome: JobOutcome = { status: 'unavailable', reason, provider: null, model: null };
       if ((await this.jobs.finish(job, outcome)) !== null) finished.add(job.matchId);
     }

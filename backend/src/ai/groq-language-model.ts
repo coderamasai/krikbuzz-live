@@ -134,9 +134,9 @@ export class GroqLanguageModel extends LanguageModel {
     const remainingTokens = readNumber(headers.get('x-ratelimit-remaining-tokens'));
     this.quota = { remainingRequests, remainingTokens };
     const reserved = this.options.reservedRequests ?? 0;
-    if (remainingRequests !== null && remainingRequests <= 0) {
-      this.pauseFor(parseDuration(headers.get('x-ratelimit-reset-requests')) ?? DEFAULT_PAUSE_MS);
-    } else if (remainingRequests !== null && remainingRequests <= reserved) {
+    // With none left too: Groq gives requests back one at a time, so the wait is for the next
+    // one, not for the whole day's quota that `x-ratelimit-reset-requests` measures.
+    if (remainingRequests !== null && remainingRequests <= reserved) {
       this.pauseFor(
         untilAbove(
           reserved,

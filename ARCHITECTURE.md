@@ -598,7 +598,7 @@ sequenceDiagram
 
 **Few requests.** One request covers up to 8 balls. `AI_COMMENTARY_MIN_INTERVAL_MS` spaces requests out, and the balls bowled in between are written together. The Groq adapter reads the rate-limit headers after every answer, and when the quota is almost gone the worker waits for the time that Groq gave instead of collecting 429s.
 
-**Retries come from the database.** A temporary failure sets `next_attempt_at` with exponential backoff, from 2 to 60 seconds; a rejected line is tried again after 2 seconds. After 3 attempts, or when the ball is older than 10 minutes, the line becomes `unavailable`, for good. Every ending is stored, so a line is never left pending for ever.
+**Retries come from the database.** A temporary failure sets `next_attempt_at` with exponential backoff, from 2 to 60 seconds; a rejected line is tried again after 2 seconds. After 3 attempts, or when the ball is older than 10 minutes, the line becomes `unavailable`, for good. So does a line whose ball will be older than that before the provider's quota is back: it could not be live any more. Every ending is stored, so a line is never left pending for ever.
 
 **The model is checked, not trusted.** The checker ([`commentary-check.ts`](backend/src/commentary/commentary-check.ts)) compares every name and number with the ball's facts, every claimed wicket, four or six with what happened, and every shot, place and fielder with the scorer's notes; it rejects word lists of what the data cannot hold, such as crowds, injuries and intentions. The names and numbers are checked by [`grounding.ts`](backend/src/ai/grounding.ts), which Ask the Match uses too.
 

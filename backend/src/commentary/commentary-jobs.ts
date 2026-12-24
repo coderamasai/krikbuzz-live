@@ -8,6 +8,11 @@ export interface ClaimedJob {
   attempts: number;
 }
 
+/** A job to give up on, and whether its ball is already too old for live commentary. */
+export interface OverdueJob extends ClaimedJob {
+  isExpired: boolean;
+}
+
 /** How a job ends. A line that is not ready never has text. */
 export type JobOutcome =
   | { status: 'ready'; text: string; provider: string; model: string }
@@ -75,23 +80,32 @@ export class CommentaryJobs {
   }
 
   /**
-   * Due jobs that are not to be tried again: too old, or out of attempts. With `everything`,
-   * all due jobs, for when there is no model to ask.
+   * Jobs that are not to be tried again: too old, or out of attempts. With `everything`, all
+   * due jobs, for when there is no model to ask.
+   *
+   * A waiting job is given up as soon as it is too old, even if its next try is still to come.
+   * With `waitSeconds`, the time until the model may be asked again, so is one that would be
+   * too old by then: its ball would only show "being written" until it expired.
    */
   async overdue(
     maxAttempts: number,
     expirySeconds: number,
     everything = false,
-  ): Promise<ClaimedJob[]> {
-    const rows = await this.dataSource.query<JobRow[]>(
-      `SELECT id, match_id, ball_sequence, attempts FROM ball_commentaries
-       WHERE status IN ('pending', 'generating') AND next_attempt_at <= now()
-         AND ($3 OR attempts >= $1 OR created_at <= now() - make_interval(secs => $2))
+    waitSeconds = 0,
+  ): Promise<OverdueJob[]> {
+    const rows = await this.dataSource.query<(JobRow & { is_expired: boolean })[]>(
+      `SELECT id, match_id, ball_sequence, attempts,
+              created_at <= now() - make_interval(secs => $2) AS is_expired
+       FROM ball_commentaries
+       WHERE status IN ('pending', 'generating')
+         AND ((next_attempt_at <= now()
+               AND ($3 OR attempts >= $1 OR created_at <= now() - make_interval(secs => $2)))
+           OR (status = 'pending' AND created_at <= now() - make_interval(secs => $4)))
        ORDER BY match_id, ball_sequence
        LIMIT 200`,
-      [maxAttempts, expirySeconds, everything],
+      [maxAttempts, expirySeconds, everything, expirySeconds - Math.max(0, waitSeconds)],
     );
-    return rows.map(toJob);
+    return rows.map((row) => ({ ...toJob(row), isExpired: row.is_expired }));
   }
 
   /** Tried again after a while, unless another process has claimed it since. */

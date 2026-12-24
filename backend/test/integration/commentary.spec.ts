@@ -337,6 +337,91 @@ describe('AI ball-by-ball commentary', () => {
       expect(model.requests).toHaveLength(0);
     });
 
+    it('writes the line of a ball that waited through a short pause once the pause is over', async () => {
+      model.pausedTill = Date.now() + 2_000;
+      await bowl(app);
+      await sleep(1_000);
+      expect(model.requests).toHaveLength(0);
+      expect((await jobs())[0]).toMatchObject({ status: 'pending', attempts: 0 });
+
+      const [row] = await settled(1, 15_000);
+
+      expect(row).toMatchObject({ status: 'ready', attempts: 1, last_error: null, sequence: 1 });
+      expect(model.requests).toHaveLength(1);
+    });
+
+    it('gives up at once on balls that would be too old by the time the quota is back', async () => {
+      // Groq's wait for the next request when the 100 of the day are used up: 14m24s, longer
+      // than a line stays live. Waiting would only show "being written" until the ball expired.
+      model.pausedTill = Date.now() + 864_000;
+      const client = await connect(connectPlain);
+      await bowl(app);
+      await bowl(app);
+
+      const rows = await settled(2, 10_000);
+
+      expect(rows.map((row) => [row.status, row.last_error, row.attempts])).toEqual([
+        ['unavailable', 'quota used up', 0],
+        ['unavailable', 'quota used up', 0],
+      ]);
+      expect(rows.every((row) => row.commentary_text === null)).toBe(true);
+      expect(model.requests).toHaveLength(0);
+      await until('the news', () => client.commentaryEvents.length === 2);
+      expect(client.commentaryEvents.map(({ type, ballSeq }) => [type, ballSeq])).toEqual([
+        ['commentary:unavailable', 1],
+        ['commentary:unavailable', 2],
+      ]);
+      expectBallsFirst(client);
+      const page = commentaryPageSchema.parse(
+        (await request(app.getHttpServer()).get(`/api/${matchCommentaryPath(DEMO_MATCH_ID)}`)).body,
+      );
+      expect(page.entries.map(({ ballSeq, status }) => [ballSeq, status])).toEqual([
+        [1, 'unavailable'],
+        [2, 'unavailable'],
+      ]);
+    });
+
+    it('gives up on the balls of a request refused for the day, and asks nothing more', async () => {
+      model.respond = () => {
+        // As the real adapter does on 429: it pauses for Retry-After, and says how long.
+        model.pausedTill = Date.now() + 864_000;
+        return Promise.reject(new LanguageModelUnavailableError('HTTP 429', true, 864_000));
+      };
+      const client = await connect(connectSocketIo);
+      await bowl(app);
+      await settled(1, 10_000);
+      await bowl(app);
+
+      const rows = await settled(2, 10_000);
+
+      expect(rows.map((row) => [row.status, row.last_error, row.attempts])).toEqual([
+        ['unavailable', 'quota used up', 1],
+        ['unavailable', 'quota used up', 0],
+      ]);
+      expect(model.requests).toHaveLength(1);
+      await until('the news', () => client.commentaryEvents.length === 2);
+      expect(client.commentaryEvents.every(({ type }) => type === 'commentary:unavailable')).toBe(
+        true,
+      );
+    });
+
+    it('gives up on a ball as soon as it is too old, even while its next try is still to come', async () => {
+      model.pausedTill = Date.now() + 60_000;
+      await bowl(app);
+      // As after a failure whose retry was put off: not due, and already too old.
+      await dataSource.query(
+        `UPDATE ball_commentaries
+         SET attempts = 1, last_error = 'HTTP 503', next_attempt_at = now() + interval '5 minutes',
+             created_at = now() - interval '11 minutes'`,
+      );
+      model.pausedTill = 0;
+
+      const [row] = await settled(1, 10_000);
+
+      expect(row).toMatchObject({ status: 'unavailable', last_error: 'expired', attempts: 1 });
+      expect(model.requests).toHaveLength(0);
+    });
+
     it('marks every ball unavailable when there is no model to ask', async () => {
       model.pausedTill = Date.now() + 60_000;
       const worker = new CommentaryWorker(
