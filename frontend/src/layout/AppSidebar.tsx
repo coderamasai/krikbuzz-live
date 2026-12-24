@@ -1,10 +1,11 @@
 import Box from '@mui/material/Box';
+import { memo } from 'react';
 import { NavLink } from 'react-router';
-import { color, layout, motion, radius } from '../theme/tokens';
-import { NAV_ITEMS } from './navItems';
+import { color, layout, radius } from '../theme/tokens';
+import { NAV_ITEMS, navLinkStates } from './navItems';
 
 /** The desktop navigation: a slim rail that leaves the width to the match. */
-export function AppSidebar() {
+export const AppSidebar = memo(function AppSidebar() {
   return (
     <Box
       component="nav"
@@ -45,8 +46,6 @@ export function AppSidebar() {
             textAlign: 'center',
             textDecoration: 'none',
             color: 'text.secondary',
-            transition: `color ${motion.quick}, background-color ${motion.quick}`,
-            '&:hover': { color: 'text.primary', bgcolor: color.hover },
             // NavLink sets aria-current on the active route.
             '&[aria-current="page"]': { color: 'text.primary', bgcolor: color.hover },
             '&[aria-current="page"] svg': { color: color.lime },
@@ -60,6 +59,7 @@ export function AppSidebar() {
               borderRadius: '0 3px 3px 0',
               bgcolor: color.lime,
             },
+            ...navLinkStates,
           }}
         >
           <Icon size={22} strokeWidth={1.75} aria-hidden />
@@ -68,4 +68,4 @@ export function AppSidebar() {
       ))}
     </Box>
   );
-}
+});

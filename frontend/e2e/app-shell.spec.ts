@@ -131,6 +131,129 @@ for (const [path, heading] of Object.entries(PAGES)) {
   });
 }
 
+const MAIN_PAGES = [
+  ['Matches', '/matches'],
+  ['Predictions', '/predictions'],
+  ['Ask the Match', '/ask'],
+  ['Match centre', '/'],
+] as const;
+
+test('moves between pages without loading the document again', async ({ page, isMobile }) => {
+  let loads = 0;
+  page.on('load', () => (loads += 1));
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Match centre' })).toBeVisible();
+  const nav = page.getByRole('navigation', { name: isMobile ? 'Quick access' : 'Main' });
+  const header = page.getByRole('banner');
+  const [navBox, headerBox] = [await nav.boundingBox(), await header.boundingBox()];
+
+  for (const [name, path] of MAIN_PAGES) {
+    await nav.getByRole('link', { name }).click();
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    await expect(page).toHaveTitle(`${name} | Krikbuzz Live`);
+    await expect(nav.getByRole('link', { name })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+    // The navigation and the header stay where they were.
+    expect(await nav.boundingBox()).toEqual(navBox);
+    expect(await header.boundingBox()).toEqual(headerBox);
+  }
+  expect(loads).toBe(1);
+});
+
+test('goes back and forward through the pages, and reloads the one it is on', async ({
+  page,
+  isMobile,
+}) => {
+  let loads = 0;
+  page.on('load', () => (loads += 1));
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: isMobile ? 'Quick access' : 'Main' });
+  for (const [name] of MAIN_PAGES.slice(0, 3)) {
+    await nav.getByRole('link', { name }).click();
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  }
+  const shows = async (name: string, path: string) => {
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    await expect(nav.getByRole('link', { name })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+  };
+
+  await page.goBack();
+  await shows('Predictions', '/predictions');
+  await page.goBack();
+  await shows('Matches', '/matches');
+  await page.goForward();
+  await shows('Predictions', '/predictions');
+  expect(loads).toBe(1);
+
+  await page.reload();
+  await shows('Predictions', '/predictions');
+  expect(loads).toBe(2);
+  await page.goBack();
+  await shows('Matches', '/matches');
+});
+
+test('opens a match from its address, and again when it is reloaded', async ({ page }) => {
+  const heading = page.getByRole('heading', {
+    level: 1,
+    name: 'Coromandel Comets v Lakeside Lanterns',
+  });
+  await page.goto('/matches/demo');
+  await expect(heading).toBeVisible();
+  await page.reload();
+  await expect(heading).toBeVisible();
+
+  await page.getByRole('link', { name: 'Krikbuzz Live' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Match centre' })).toBeVisible();
+  await page.goBack();
+  await expect(heading).toBeVisible();
+});
+
+// The tab bar and the menu are there below 900 px, on a desktop browser too.
+for (const width of [320, 390]) {
+  test(`keeps the tab bar steady at ${width}px while the pages change`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto('/');
+    const tabs = page.getByRole('navigation', { name: 'Quick access' });
+    await expect(tabs).toBeVisible();
+    const box = await tabs.boundingBox();
+    expect(box!.y + box!.height).toBe(700);
+
+    for (const [name, path] of MAIN_PAGES) {
+      await tabs.getByRole('link', { name }).click();
+      await expect(page).toHaveURL(path);
+      await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+      await expect(tabs.getByRole('link', { name })).toHaveAttribute('aria-current', 'page');
+      expect(await tabs.boundingBox()).toEqual(box);
+      const overflow = await page.evaluate<number>(
+        'document.documentElement.scrollWidth - document.documentElement.clientWidth',
+      );
+      const culprits = overflow === 0 ? [] : await page.evaluate<string[]>(TOO_WIDE);
+      expect(overflow, `${path} at ${width}px\n${culprits.join('\n')}`).toBe(0);
+    }
+  });
+}
+
+test('closes the menu when Back changes the page behind it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto('/matches');
+  await page
+    .getByRole('navigation', { name: 'Quick access' })
+    .getByRole('link', { name: 'Ask the Match' })
+    .click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Ask the Match' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  const menu = page.getByRole('dialog');
+  await expect(menu.locator('a[aria-current="page"]')).toHaveAccessibleName('Ask the Match');
+  await page.goBack();
+
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1, name: 'Matches' })).toBeVisible();
+});
+
 test('leaves the design preview out of the production build', async ({ page }) => {
   await page.goto('/preview');
 

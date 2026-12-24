@@ -1,11 +1,12 @@
 import Box from '@mui/material/Box';
 import type { ReactNode } from 'react';
-import { Outlet, ScrollRestoration } from 'react-router';
+import { ScrollRestoration } from 'react-router';
 import { layout } from '../theme/tokens';
 import { AppFooter } from './AppFooter';
 import { AppHeader } from './AppHeader';
 import { AppSidebar } from './AppSidebar';
 import { MobileNavigation } from './MobileNavigation';
+import { PageArea } from './PageArea';
 import { SkipLink } from './SkipLink';
 
 interface AppShellProps {
@@ -15,6 +16,10 @@ interface AppShellProps {
   banner?: ReactNode;
 }
 
+/**
+ * The header, the navigation and the footer stay where they are while the pages change. None of
+ * them is drawn again for a page, or for a new ball, unless what it shows has changed.
+ */
 export function AppShell({ liveMatches, banner }: AppShellProps) {
   return (
     <>
@@ -34,14 +39,7 @@ export function AppShell({ liveMatches, banner }: AppShellProps) {
         }}
       >
         {banner}
-        <Box
-          component="main"
-          id="main"
-          tabIndex={-1}
-          sx={{ flexGrow: 1, minWidth: 0, outline: 'none' }}
-        >
-          <Outlet />
-        </Box>
+        <PageArea />
         <AppFooter />
       </Box>
       <MobileNavigation />

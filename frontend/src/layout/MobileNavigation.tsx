@@ -3,23 +3,24 @@ import Button from '@mui/material/Button';
 import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
 import { X } from 'lucide-react';
-import { Link, NavLink } from 'react-router';
+import { memo, useEffect } from 'react';
+import { Link, NavLink, useLocation } from 'react-router';
 import { useAppDispatch, useAppSelector } from '../app/hooks';
 import { mobileNavClosed, selectMobileNavOpen } from '../features/navigation/navigationSlice';
 import { useSession } from '../features/session/useSession';
 import { color, layout, radius } from '../theme/tokens';
 import { Brand } from './Brand';
-import { NAV_ITEMS } from './navItems';
+import { NAV_ITEMS, navLinkStates } from './navItems';
 
 /** Phones and tablets: tabs within reach of the thumb, and a full menu from the header. */
-export function MobileNavigation() {
+export const MobileNavigation = memo(function MobileNavigation() {
   return (
     <>
       <TabBar />
       <NavigationDrawer />
     </>
   );
-}
+});
 
 function TabBar() {
   return (
@@ -64,6 +65,7 @@ function TabBar() {
               boxShadow: `inset 0 2px 0 ${color.lime}`,
             },
             '&[aria-current="page"] svg': { color: color.lime },
+            ...navLinkStates,
           }}
         >
           <Icon size={22} strokeWidth={1.75} aria-hidden />
@@ -78,7 +80,13 @@ function NavigationDrawer() {
   const dispatch = useAppDispatch();
   const isOpen = useAppSelector(selectMobileNavOpen);
   const { status } = useSession();
+  const { pathname } = useLocation();
   const close = () => dispatch(mobileNavClosed());
+
+  // However the page changes, Back and Forward included, the menu is not left open over it.
+  useEffect(() => {
+    dispatch(mobileNavClosed());
+  }, [dispatch, pathname]);
 
   return (
     <Drawer
@@ -129,6 +137,7 @@ function NavigationDrawer() {
                 color: 'text.secondary',
                 '&[aria-current="page"]': { color: 'text.primary', bgcolor: color.hover },
                 '&[aria-current="page"] svg': { color: color.lime },
+                ...navLinkStates,
               }}
             >
               <Icon size={22} strokeWidth={1.75} aria-hidden />

@@ -13,7 +13,9 @@ const overlay = {
 export const components: Components<Theme> = {
   MuiCssBaseline: {
     styleOverrides: {
-      html: { scrollPaddingTop: 88, WebkitTextSizeAdjust: '100%' },
+      // Always room for the scrollbar, so that the page does not move sideways between a long
+      // page and a short one. Material UI's dialogs know this setting and keep it steady too.
+      html: { scrollPaddingTop: 88, WebkitTextSizeAdjust: '100%', overflowY: 'scroll' },
       body: { WebkitFontSmoothing: 'antialiased', MozOsxFontSmoothing: 'grayscale' },
       '::selection': { backgroundColor: color.lime, color: color.midnight },
       ':focus-visible': { outline: `2px solid ${color.lime}`, outlineOffset: 3 },

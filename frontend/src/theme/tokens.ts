@@ -36,6 +36,9 @@ export const shadow = {
 
 export const motion = { quick: '160ms ease-out', gentle: '260ms cubic-bezier(0.2, 0.7, 0.2, 1)' };
 
+/** A page that navigation brings in fades up from this opacity, as quickly as `motion.quick`. */
+export const pageEntrance = { fromOpacity: 0.5, durationMs: 160, easing: 'ease-out' } as const;
+
 export const layout = {
   headerHeight: 68,
   railWidth: 96,

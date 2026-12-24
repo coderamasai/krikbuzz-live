@@ -1,9 +1,10 @@
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
+import { memo } from 'react';
 import { ApiStatus } from '../features/health/ApiStatus';
 import { layout } from '../theme/tokens';
 
-export function AppFooter() {
+export const AppFooter = memo(function AppFooter() {
   return (
     <Box component="footer" sx={{ borderTop: 1, borderColor: 'divider' }}>
       <Box
@@ -26,4 +27,4 @@ export function AppFooter() {
       </Box>
     </Box>
   );
-}
+});

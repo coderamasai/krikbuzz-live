@@ -1,6 +1,7 @@
 import Box from '@mui/material/Box';
 import IconButton from '@mui/material/IconButton';
 import { Menu } from 'lucide-react';
+import { memo } from 'react';
 import { useAppDispatch } from '../app/hooks';
 import { LiveIndicator } from '../features/matches/LiveIndicator';
 import { mobileNavOpened } from '../features/navigation/navigationSlice';
@@ -9,7 +10,11 @@ import { Brand } from './Brand';
 import { NotificationsControl } from './NotificationsControl';
 import { ProfileControl } from './ProfileControl';
 
-export function AppHeader({ liveMatches }: { liveMatches: number | undefined }) {
+export const AppHeader = memo(function AppHeader({
+  liveMatches,
+}: {
+  liveMatches: number | undefined;
+}) {
   const dispatch = useAppDispatch();
 
   return (
@@ -51,4 +56,4 @@ export function AppHeader({ liveMatches }: { liveMatches: number | undefined }) 
       <ProfileControl />
     </Box>
   );
-}
+});

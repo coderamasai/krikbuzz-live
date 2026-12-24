@@ -84,9 +84,94 @@ const apiOrigin = () => new URL(env.VITE_API_BASE_URL, window.location.href).ori
  * Follows a match over a live connection. The feed remembers the last sequence number
  * it received and asks for the balls after it whenever it has to connect again, so
  * nothing is lost while it is away. It keeps trying until it is closed.
+ *
+ * A page that replaces another one, such as the list of matches after the match centre, takes
+ * over the connection of the page before if it asks for the same news, as the same user, and
+ * knows the same score: it then misses nothing and gets nothing twice. Otherwise it gets a
+ * connection of its own, which starts from the score it knows. The chat, the AI commentary and
+ * the innings summaries have cursors of their own, and a summary depends on the first score of
+ * its connection, so a page that wants any of them always gets a connection of its own.
  * @returns closes the feed
  */
 function open(options: FeedOptions): () => void {
+  if (options.chat || options.commentary || options.summaries) return openConnection(options);
+  const { origin = apiOrigin(), matchId, token, since, onPrediction } = options;
+  const key = JSON.stringify([origin, matchId, token, onPrediction !== undefined]);
+  const known = shared.get(key);
+  const feed = known?.delivered === since ? known : share(key, options);
+  return join(key, feed, options);
+}
+
+/** A connection that pages hand to one another. */
+interface SharedFeed {
+  /** The pages that follow the match over it. */
+  readonly pages: Set<FeedOptions>;
+  /** The last score that it handed over, or the one that the first page knew. */
+  delivered: number;
+  /** Null until it connects. A connection that is lost is not handed over. */
+  connection: 'connected' | null;
+  close: () => void;
+}
+
+/** The connections that a page could take over, by what they ask for. */
+const shared = new Map<string, SharedFeed>();
+
+function share(key: string, first: FeedOptions): SharedFeed {
+  const feed: SharedFeed = {
+    pages: new Set(),
+    delivered: first.since,
+    connection: null,
+    close: () => undefined,
+  };
+  const toEach = (send: (page: FeedOptions) => void) => {
+    for (const page of [...feed.pages]) send(page);
+  };
+  feed.close = openConnection({
+    matchId: first.matchId,
+    since: first.since,
+    token: first.token,
+    origin: first.origin,
+    onUpdate: (update) => {
+      feed.delivered = update.match.lastSequence;
+      toEach((page) => page.onUpdate(update));
+    },
+    onConnection: (connection) => {
+      if (connection === 'connected') feed.connection = connection;
+      // Lost for a while, or given up: a page that comes now gets a connection of its own.
+      else forget(key, feed);
+      toEach((page) => page.onConnection(connection));
+    },
+    onPrediction:
+      first.onPrediction && ((message) => toEach((page) => page.onPrediction?.(message))),
+  });
+  shared.set(key, feed);
+  return feed;
+}
+
+function join(key: string, feed: SharedFeed, page: FeedOptions): () => void {
+  feed.pages.add(page);
+  if (feed.connection) page.onConnection(feed.connection);
+  let hasLeft = false;
+  return () => {
+    if (hasLeft) return;
+    hasLeft = true;
+    feed.pages.delete(page);
+    // Not at once: the page that replaces this one is set up in the same task, and may take the
+    // connection over. Before any timer, so that a feed closed right away never connects.
+    queueMicrotask(() => {
+      if (feed.pages.size > 0) return;
+      forget(key, feed);
+      feed.close();
+    });
+  };
+}
+
+function forget(key: string, feed: SharedFeed): void {
+  if (shared.get(key) === feed) shared.delete(key);
+}
+
+/** One live connection for one page, as {@link open} describes. */
+function openConnection(options: FeedOptions): () => void {
   const {
     matchId,
     onUpdate,

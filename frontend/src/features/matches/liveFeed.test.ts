@@ -478,3 +478,136 @@ describe('live feed', () => {
     expect(attempts).toEqual([]);
   });
 });
+
+describe('live feed between pages', () => {
+  /** Another page, with updates and connection news of its own. */
+  function nextPage(changes: Partial<FeedOptions> = {}) {
+    const page = { updates: [] as MatchSnapshot[], connections: [] as string[] };
+    const close = follow({
+      onUpdate: (update) => page.updates.push(update),
+      onConnection: (connection) => page.connections.push(connection),
+      ...changes,
+    });
+    return { ...page, close };
+  }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  it('hands the connection to the next page when it knows the same score', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+    sendBall(26);
+    sendMatch(26);
+    await until(() => updates.length === 1);
+
+    // As when the page changes: the old one goes, and the new one comes in the same task.
+    leave();
+    const page = nextPage({ since: 26 });
+    expect(page.connections).toEqual(['connected']);
+    sendBall(27);
+    sendMatch(27);
+    await until(() => page.updates.length === 1);
+    await tick();
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.connected).toBe(true);
+    expect(received()).toEqual([[26, [26]]]);
+    expect(page.updates.map(({ match }) => match.lastSequence)).toEqual([27]);
+  });
+
+  it('hands over a ball that was waiting for its score', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+    sendBall(26);
+    sendMatch(26);
+    await until(() => updates.length === 1);
+    sendBall(27);
+    // Received, but held back until its score comes.
+    await tick();
+
+    leave();
+    const page = nextPage({ since: 26 });
+    sendMatch(27);
+    await until(() => page.updates.length === 1);
+
+    expect(page.updates.map(({ balls }) => balls.map(({ sequence }) => sequence))).toEqual([[27]]);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('connects again for a page that knows less, and starts from what that page knows', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+    sendBall(26);
+    sendMatch(26);
+    await until(() => updates.length === 1);
+
+    leave();
+    nextPage({ since: 25 });
+    await until(() => sockets.length === 2);
+    await until(() => sockets[0]!.disconnected);
+
+    expect(attempts[1]!.query).toMatchObject({ since: '25' });
+  });
+
+  it('gives a page that wants other news a connection of its own', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+
+    leave();
+    nextPage({ onPrediction: () => undefined });
+    await until(() => sockets.length === 2);
+    await until(() => sockets[0]!.disconnected);
+
+    expect(attempts[1]!.query).toMatchObject({ include: 'match,predictions' });
+  });
+
+  it('gives a page with the chat, the AI commentary or the summaries a connection of its own', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+
+    leave();
+    nextPage({ chat: { since: () => undefined, onMessage: () => undefined } });
+    await until(() => sockets.length === 2);
+    await until(() => sockets[0]!.disconnected);
+
+    expect(attempts[1]!.query).toMatchObject({ include: 'match,chat' });
+  });
+
+  it('does not hand a connection to somebody else who logs in', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+
+    leave();
+    nextPage({ token: 'valid' });
+    await until(() => sockets.length === 2);
+
+    expect(attempts[1]!.auth).toEqual({ token: 'valid' });
+  });
+
+  it('does not hand over a connection that has been lost', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+    refuse = () => ({ statusCode: 503 });
+    sockets[0]!.conn.close();
+    await until(() => connections.includes('lost'));
+
+    leave();
+    refuse = () => null;
+    const page = nextPage();
+    await until(() => page.connections.includes('connected'));
+
+    expect(connections).toEqual(['connected', 'lost']);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('closes the connection when no page takes it over', async () => {
+    const leave = follow();
+    await until(() => connections.length === 1);
+
+    leave();
+    await until(() => sockets[0]!.disconnected);
+    nextPage();
+    await until(() => sockets.length === 2);
+
+    expect(connections).toEqual(['connected']);
+  });
+});
