@@ -8,9 +8,22 @@ export interface ClaimedJob {
   attempts: number;
 }
 
-/** A job to give up on, and whether its ball is already too old for live commentary. */
+/** A job to give up on, and why. */
 export interface OverdueJob extends ClaimedJob {
+  /** Its ball is already too old for live commentary. */
   isExpired: boolean;
+  /** It would still be live when the quota is back, but the requests then are for others. */
+  isBeyondQuota: boolean;
+}
+
+/** What `overdue` looks for besides the jobs that are too old or out of attempts. */
+export interface OverdueOptions {
+  /** All due jobs, for when there is no model to ask. */
+  everything?: boolean;
+  /** Until the model may be asked again. A job too old by then is given up on now. */
+  waitSeconds?: number;
+  /** How many jobs the requests at the end of the wait can take, if that is known. */
+  keep?: number | null;
 }
 
 /** How a job ends. A line that is not ready never has text. */
@@ -86,26 +99,55 @@ export class CommentaryJobs {
    * A waiting job is given up as soon as it is too old, even if its next try is still to come.
    * With `waitSeconds`, the time until the model may be asked again, so is one that would be
    * too old by then: its ball would only show "being written" until it expired.
+   *
+   * With `keep`, only that many of the waiting jobs that will still be live are kept: those
+   * that `claim` takes first, the oldest balls of the match that has waited longest. The rest
+   * are given up on now, because the requests at the end of the wait are for others.
    */
   async overdue(
     maxAttempts: number,
     expirySeconds: number,
-    everything = false,
-    waitSeconds = 0,
+    { everything = false, waitSeconds = 0, keep = null }: OverdueOptions = {},
   ): Promise<OverdueJob[]> {
-    const rows = await this.dataSource.query<(JobRow & { is_expired: boolean })[]>(
-      `SELECT id, match_id, ball_sequence, attempts,
-              created_at <= now() - make_interval(secs => $2) AS is_expired
+    const rows = await this.dataSource.query<
+      (JobRow & { is_expired: boolean; is_beyond_quota: boolean })[]
+    >(
+      `WITH live AS (
+         SELECT id, match_id, ball_sequence, created_at FROM ball_commentaries
+         WHERE $5::int IS NOT NULL AND status = 'pending'
+           AND created_at > now() - make_interval(secs => $4)
+       ), kept AS (
+         SELECT id FROM live
+         WHERE match_id = (SELECT match_id FROM live ORDER BY created_at, ball_sequence LIMIT 1)
+         ORDER BY ball_sequence
+         LIMIT $5::int
+       ), beyond AS (
+         SELECT id FROM live WHERE id NOT IN (SELECT id FROM kept)
+       )
+       SELECT id, match_id, ball_sequence, attempts,
+              created_at <= now() - make_interval(secs => $2) AS is_expired,
+              id IN (SELECT id FROM beyond) AS is_beyond_quota
        FROM ball_commentaries
        WHERE status IN ('pending', 'generating')
          AND ((next_attempt_at <= now()
                AND ($3 OR attempts >= $1 OR created_at <= now() - make_interval(secs => $2)))
-           OR (status = 'pending' AND created_at <= now() - make_interval(secs => $4)))
+           OR (status = 'pending' AND created_at <= now() - make_interval(secs => $4))
+           OR id IN (SELECT id FROM beyond))
        ORDER BY match_id, ball_sequence
        LIMIT 200`,
-      [maxAttempts, expirySeconds, everything, expirySeconds - Math.max(0, waitSeconds)],
+      [
+        maxAttempts,
+        expirySeconds,
+        everything,
+        expirySeconds - Math.max(0, waitSeconds),
+        keep === null ? null : Math.max(0, Math.floor(keep)),
+      ],
     );
-    return rows.map((row) => ({ ...toJob(row), isExpired: row.is_expired }));
+    return rows.map((row) => ({
+      ...toJob(row),
+      isExpired: row.is_expired,
+      isBeyondQuota: row.is_beyond_quota,
+    }));
   }
 
   /** Tried again after a while, unless another process has claimed it since. */

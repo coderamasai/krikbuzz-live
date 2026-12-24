@@ -31,6 +31,8 @@ export default defineConfig({
       env: {
         PORT: String(API_PORT),
         DATABASE_URL: testDatabaseUrl(),
+        // On whatever backend/.env says, as in playwright.config.ts.
+        AI_COMMENTARY: 'on',
         JWT_SECRET: randomBytes(32).toString('hex'),
         SIMULATOR_INTERVAL_MS: '20',
       },

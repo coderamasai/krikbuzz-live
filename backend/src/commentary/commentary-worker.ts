@@ -40,6 +40,11 @@ const LEASE_SECONDS = 120;
 const POLL_MS = 1_000;
 const FIRST_RETRY_MS = 2_000;
 const LONGEST_RETRY_MS = 60_000;
+/**
+ * A ball kept for the end of a pause must still be live a little after it ends: the worker
+ * wakes up to a second late, and then claims.
+ */
+const CLAIM_MARGIN_MS = 10_000;
 const TASK = 'writing AI commentary';
 
 /**
@@ -122,17 +127,19 @@ export class CommentaryWorker implements OnApplicationBootstrap, BeforeApplicati
   private async step(): Promise<boolean> {
     const pausedUntil = this.isOff ? 0 : this.model.pausedUntil();
     const pauseMs = Math.max(0, pausedUntil - Date.now());
+    // Known only while the pause is for requests: then one request takes one batch.
+    const requests = pauseMs > 0 ? this.model.requestsAtPauseEnd() : null;
     const gaveUp = await this.giveUp(
-      this.jobs.overdue(
-        COMMENTARY_ATTEMPTS,
-        COMMENTARY_EXPIRY_SECONDS,
-        this.isOff,
-        pauseMs / 1_000,
-      ),
+      this.jobs.overdue(COMMENTARY_ATTEMPTS, COMMENTARY_EXPIRY_SECONDS, {
+        everything: this.isOff,
+        waitSeconds: pauseMs > 0 ? (pauseMs + CLAIM_MARGIN_MS) / 1_000 : 0,
+        keep: requests === null ? null : requests * COMMENTARY_BATCH,
+      }),
     );
     if (this.isOff) return gaveUp;
     if (pausedUntil > Date.now()) {
-      // The quota is used up. Jobs wait, unless they would be too old by the time it is back.
+      // The quota is used up. Jobs wait if the requests that it brings back can take them
+      // while their balls are live. The others are given up on above, at once.
       await this.nap(Math.min(pausedUntil - Date.now(), POLL_MS * 5));
       return false;
     }
@@ -163,7 +170,9 @@ export class CommentaryWorker implements OnApplicationBootstrap, BeforeApplicati
           ? 'out of attempts'
           : job.isExpired
             ? 'expired'
-            : 'quota used up';
+            : job.isBeyondQuota
+              ? 'quota used up: no request left for it'
+              : 'quota used up';
       const outcome: JobOutcome = { status: 'unavailable', reason, provider: null, model: null };
       if ((await this.jobs.finish(job, outcome)) !== null) finished.add(job.matchId);
     }

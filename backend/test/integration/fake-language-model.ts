@@ -90,9 +90,15 @@ export class FakeLanguageModel extends LanguageModel {
         : JSON.stringify({ answer: ASK_CANNOT_VERIFY });
   /** Set to act as a provider whose quota is used up. */
   pausedTill = 0;
+  /** Set with `pausedTill` to act as a provider that said how many requests come back then. */
+  requestsBack: number | null = null;
 
   pausedUntil(): number {
     return this.pausedTill > Date.now() ? this.pausedTill : 0;
+  }
+
+  override requestsAtPauseEnd(): number | null {
+    return this.pausedUntil() > 0 ? this.requestsBack : null;
   }
 
   async complete(request: CompletionRequest): Promise<Completion> {

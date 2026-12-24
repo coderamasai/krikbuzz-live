@@ -33,6 +33,8 @@ export default defineConfig({
       env: {
         PORT: String(API_PORT),
         DATABASE_URL: testDatabaseUrl(),
+        // On whatever backend/.env says: the browser tests check the commentary lines.
+        AI_COMMENTARY: 'on',
         // A throwaway signing key, so the tests need no real secret.
         JWT_SECRET: randomBytes(32).toString('hex'),
       },

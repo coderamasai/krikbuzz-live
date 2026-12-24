@@ -53,6 +53,15 @@ export abstract class LanguageModel {
    */
   abstract pausedUntil(): number;
 
+  /**
+   * While paused because the requests of the quota are used up: how many the provider will
+   * take when the pause ends. Null when that is not known, or when the pause is for another
+   * reason, such as tokens, after which the quota allows more than one request.
+   */
+  requestsAtPauseEnd(): number | null {
+    return null;
+  }
+
   /** @throws {LanguageModelUnavailableError} if no answer could be had, whatever the cause */
   abstract complete(request: CompletionRequest): Promise<Completion>;
 }

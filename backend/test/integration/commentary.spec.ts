@@ -67,6 +67,17 @@ describe('AI ball-by-ball commentary', () => {
       await sleep(20);
     }
   };
+  /** Waits until the jobs are as the test expects. */
+  const jobsWhen = async (what: string, check: (rows: JobRow[]) => boolean, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const rows = await jobs();
+      if (check(rows)) return rows;
+      if (Date.now() > deadline)
+        throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(rows)}`);
+      await sleep(20);
+    }
+  };
   const connect = async (connectTo: Connect, options: LiveOptions = {}) => {
     const client = await connectTo(portOf(app), { include: 'commentary', ...options });
     clients.push(client);
@@ -95,6 +106,7 @@ describe('AI ball-by-ball commentary', () => {
     model.respond = new FakeLanguageModel().respond;
     model.requests.length = 0;
     model.pausedTill = 0;
+    model.requestsBack = null;
   });
 
   afterEach(async () => {
@@ -102,6 +114,7 @@ describe('AI ball-by-ball commentary', () => {
     clients = [];
     // A job that is still being written would otherwise be settled during the next test. And
     // before a hanging request is let go: the worker must not start another one that hangs.
+    model.requestsBack = null;
     model.pausedTill = Date.now() + 60_000;
     model.respond = new FakeLanguageModel().respond;
     release?.();
@@ -419,6 +432,98 @@ describe('AI ball-by-ball commentary', () => {
       const [row] = await settled(1, 10_000);
 
       expect(row).toMatchObject({ status: 'unavailable', last_error: 'expired', attempts: 1 });
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it('keeps waiting only for the balls that the request at the refill can take', async () => {
+      // Groq said that one request is back in two minutes, while the balls are still live.
+      model.pausedTill = Date.now() + 120_000;
+      model.requestsBack = 1;
+      const client = await connect(connectPlain);
+      for (let count = 0; count < 12; count += 1) await bowl(app);
+
+      const rows = await jobsWhen(
+        'the balls beyond one request',
+        (each) =>
+          each.length === 12 && each.filter((row) => row.status === 'unavailable').length === 4,
+      );
+
+      // One request takes 8 balls: the oldest, as the claim does. The rest are given up at once.
+      expect(
+        rows.map((row) => [row.ball_sequence, row.status, row.attempts, row.last_error]),
+      ).toEqual([
+        ...range(1, 8).map((ball) => [ball, 'pending', 0, null]),
+        ...range(9, 12).map((ball) => [
+          ball,
+          'unavailable',
+          0,
+          'quota used up: no request left for it',
+        ]),
+      ]);
+      expect(model.requests).toHaveLength(0);
+      await until('the news', () => client.commentaryEvents.length === 4);
+      expect(client.commentaryEvents.map(({ type, ballSeq }) => [type, ballSeq])).toEqual(
+        range(9, 12).map((ball) => ['commentary:unavailable', ball]),
+      );
+
+      // The refill: one request, for the balls that were kept, and every line is checked.
+      model.pausedTill = 0;
+      const done = await settled(12);
+
+      expect(model.requests).toHaveLength(1);
+      expect(deliveriesOf(model.requests[0]!).map(({ ball }) => ball)).toEqual(range(1, 8));
+      const facts = await readBallFacts(dataSource.manager, DEMO_MATCH_ID, range(1, 8));
+      for (const row of done.slice(0, 8)) {
+        expect(row).toMatchObject({ status: 'ready', attempts: 1, provider: 'fake' });
+        expect(row.commentary_text).toBe(plainLine(facts.get(row.ball_sequence)!.facts));
+      }
+      await until('the lines', () => client.commentaryEvents.length === 12);
+      expect(client.commentaryEvents.slice(4).map(({ type, ballSeq }) => [type, ballSeq])).toEqual(
+        range(1, 8).map((ball) => ['commentary', ball]),
+      );
+      expectBallsFirst(client);
+    });
+
+    it('keeps no ball for a request that comes back too late to write it live', async () => {
+      model.pausedTill = Date.now() + 300_000;
+      model.requestsBack = 1;
+      for (let count = 0; count < 10; count += 1) await bowl(app);
+      await jobsWhen(
+        'the balls beyond one request',
+        (each) =>
+          each.length === 10 && each.filter((row) => row.status === 'unavailable').length === 2,
+      );
+
+      // In 300 seconds, when the request is back, ball 1 would be 595 seconds old: too late to
+      // be claimed before it expires. It goes at once, and its place is not given to others.
+      await dataSource.query(
+        `UPDATE ball_commentaries SET created_at = now() - interval '295 seconds'
+         WHERE ball_sequence = 1`,
+      );
+      const rows = await jobsWhen('ball 1 to go', (each) => each[0]!.status === 'unavailable');
+
+      expect(rows.map((row) => [row.ball_sequence, row.status, row.last_error])).toEqual([
+        [1, 'unavailable', 'quota used up'],
+        ...range(2, 8).map((ball) => [ball, 'pending', null]),
+        ...range(9, 10).map((ball) => [
+          ball,
+          'unavailable',
+          'quota used up: no request left for it',
+        ]),
+      ]);
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it('waits for every ball while the provider does not say how many requests come back', async () => {
+      // As after a pause for tokens: more than one request is allowed when it ends.
+      model.pausedTill = Date.now() + 60_000;
+      for (let count = 0; count < 12; count += 1) await bowl(app);
+      await sleep(1_500);
+
+      const rows = await jobs();
+
+      expect(rows).toHaveLength(12);
+      expect(rows.every((row) => row.status === 'pending' && row.attempts === 0)).toBe(true);
       expect(model.requests).toHaveLength(0);
     });
 

@@ -49,6 +49,8 @@ export class GroqLanguageModel extends LanguageModel {
   private readonly client: Groq;
   private readonly now: () => number;
   private pauseEnd = 0;
+  /** Set when the pause is for requests and Groq said when the next one is back. */
+  private requestsBack: number | null = null;
   private quota: QuotaReport = { remainingRequests: null, remainingTokens: null };
 
   constructor(private readonly options: GroqLanguageModelOptions) {
@@ -69,6 +71,10 @@ export class GroqLanguageModel extends LanguageModel {
 
   pausedUntil(): number {
     return this.pauseEnd > this.now() ? this.pauseEnd : 0;
+  }
+
+  override requestsAtPauseEnd(): number | null {
+    return this.pausedUntil() > 0 ? this.requestsBack : null;
   }
 
   get lastQuota(): QuotaReport {
@@ -134,17 +140,16 @@ export class GroqLanguageModel extends LanguageModel {
     const remainingTokens = readNumber(headers.get('x-ratelimit-remaining-tokens'));
     this.quota = { remainingRequests, remainingTokens };
     const reserved = this.options.reservedRequests ?? 0;
+    this.requestsBack = null;
     // With none left too: Groq gives requests back one at a time, so the wait is for the next
     // one, not for the whole day's quota that `x-ratelimit-reset-requests` measures.
     if (remainingRequests !== null && remainingRequests <= reserved) {
-      this.pauseFor(
-        untilAbove(
-          reserved,
-          remainingRequests,
-          readNumber(headers.get('x-ratelimit-limit-requests')),
-          parseDuration(headers.get('x-ratelimit-reset-requests')),
-        ),
-      );
+      const limit = readNumber(headers.get('x-ratelimit-limit-requests'));
+      const resetMs = parseDuration(headers.get('x-ratelimit-reset-requests'));
+      this.pauseFor(untilAbove(reserved, remainingRequests, limit, resetMs));
+      // The pause ends when one more than the reserve is back: one request for this instance.
+      // Without the limit or the reset, the wait is a guess, and so is what it brings.
+      if (limit !== null && limit > remainingRequests && resetMs !== null) this.requestsBack = 1;
     }
     if (remainingTokens !== null && remainingTokens < TOKEN_RESERVE) {
       this.pauseFor(parseDuration(headers.get('x-ratelimit-reset-tokens')) ?? DEFAULT_PAUSE_MS);
@@ -175,11 +180,15 @@ export class GroqLanguageModel extends LanguageModel {
     const { status, headers } = error as APIError<number | undefined, Headers | undefined>;
     if (status === undefined) return new LanguageModelUnavailableError('connection failed', true);
     if (status === 429) {
+      const retryAfter = parseRetryAfter(headers?.get('retry-after'));
       const wait =
-        parseRetryAfter(headers?.get('retry-after')) ??
-        parseDuration(headers?.get('x-ratelimit-reset-requests')) ??
-        DEFAULT_PAUSE_MS;
+        retryAfter ?? parseDuration(headers?.get('x-ratelimit-reset-requests')) ?? DEFAULT_PAUSE_MS;
       this.pauseFor(wait);
+      // Refused for requests, not tokens: Retry-After is when the next request is back.
+      const remainingRequests = readNumber(headers?.get('x-ratelimit-remaining-requests') ?? null);
+      const isOutOfRequests =
+        remainingRequests !== null && remainingRequests <= (this.options.reservedRequests ?? 0);
+      this.requestsBack = isOutOfRequests && retryAfter !== null ? 1 : null;
       return new LanguageModelUnavailableError('HTTP 429', true, wait);
     }
     // The model wrote JSON that does not fit the schema. Another try may well work.

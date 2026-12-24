@@ -737,6 +737,8 @@ const serverEnv: NodeJS.ProcessEnv = {
   REDIS_URL: redis.url,
   // Both servers must sign and check tokens with the same key.
   JWT_SECRET: jwtSecret,
+  // On whatever backend/.env says: commentary is checked on both servers.
+  AI_COMMENTARY: 'on',
   SIMULATOR_INTERVAL_MS: String(intervalMs),
   GROQ_API_KEY: '',
   CORS_ORIGINS: 'http://localhost:5173',

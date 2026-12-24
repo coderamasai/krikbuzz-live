@@ -7,5 +7,7 @@ import baseConfig from './jest.config.js';
 export default {
   ...baseConfig,
   testMatch: ['<rootDir>/test/redis/*.spec.ts'],
+  // Commentary is on whatever backend/.env says: see the file.
+  setupFiles: ['<rootDir>/test/commentary-on.ts'],
   testTimeout: 60_000,
 };

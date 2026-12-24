@@ -151,9 +151,11 @@ describe('GroqLanguageModel', () => {
     await groq.complete(REQUEST);
 
     expect(groq.pausedUntil()).toBe(now + 864_000);
+    expect(groq.requestsAtPauseEnd()).toBe(1);
     expect(groq.lastQuota).toEqual({ remainingRequests: 0, remainingTokens: 7000 });
     now += 864_001;
     expect(groq.pausedUntil()).toBe(0);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('pauses for the whole reset when Groq does not say how many requests a day are allowed', async () => {
@@ -165,6 +167,7 @@ describe('GroqLanguageModel', () => {
     await groq.complete(REQUEST);
 
     expect(groq.pausedUntil()).toBe(now + 86_400_000);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('pauses for a minute when Groq does not say when the requests come back', async () => {
@@ -176,6 +179,7 @@ describe('GroqLanguageModel', () => {
     await groq.complete(REQUEST);
 
     expect(groq.pausedUntil()).toBe(now + 60_000);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('pauses after the last request until Groq gives back more than the reserved ones', async () => {
@@ -193,6 +197,7 @@ describe('GroqLanguageModel', () => {
 
     // 21 requests at one every 14m24s.
     expect(groq.pausedUntil()).toBe(now + 21 * 864_000);
+    expect(groq.requestsAtPauseEnd()).toBe(1);
   });
 
   it('leaves the reserved requests to others, pausing until one more has come back', async () => {
@@ -235,6 +240,7 @@ describe('GroqLanguageModel', () => {
     await groq.complete(REQUEST);
 
     expect(groq.pausedUntil()).toBe(now + 7_500);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('does not pause while there is quota left', async () => {
@@ -242,6 +248,7 @@ describe('GroqLanguageModel', () => {
     const groq = model();
     await groq.complete(REQUEST);
     expect(groq.pausedUntil()).toBe(0);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('reports 429 as temporary, pauses for Retry-After, and does not retry by itself', async () => {
@@ -258,7 +265,40 @@ describe('GroqLanguageModel', () => {
 
     expect(error).toMatchObject({ reason: 'HTTP 429', isTemporary: true, retryAfterMs: 12_000 });
     expect(groq.pausedUntil()).toBe(now + 12_000);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
     expect(calls).toHaveLength(1);
+  });
+
+  it('does not limit the requests after a 429 for tokens while requests are left', async () => {
+    answers.push(() =>
+      failure(
+        429,
+        { error: { message: 'Rate limit reached for model', type: 'tokens' } },
+        { 'retry-after': '7', ...limits('50', '1m', '0') },
+      ),
+    );
+    const groq = model();
+
+    await failureOf(groq.complete(REQUEST));
+
+    expect(groq.pausedUntil()).toBe(now + 7_000);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
+  });
+
+  it('forgets the requests of an earlier pause once a newer answer pauses for tokens', async () => {
+    answers.push(
+      () => completion('{}', { headers: limits('0', '24h0m0s') }),
+      () => completion('{}', { headers: limits('50', '23h', '900') }),
+    );
+    const groq = model();
+    await groq.complete(REQUEST);
+    expect(groq.requestsAtPauseEnd()).toBe(1);
+
+    now += 864_001;
+    await groq.complete(REQUEST);
+
+    expect(groq.pausedUntil()).toBe(now + 7_500);
+    expect(groq.requestsAtPauseEnd()).toBeNull();
   });
 
   it('pauses for Retry-After, not the whole day, when 429 says the daily requests are used up', async () => {
@@ -283,6 +323,7 @@ describe('GroqLanguageModel', () => {
 
     expect(error).toMatchObject({ reason: 'HTTP 429', isTemporary: true, retryAfterMs: 864_000 });
     expect(groq.pausedUntil()).toBe(now + 864_000);
+    expect(groq.requestsAtPauseEnd()).toBe(1);
   });
 
   it.each([
