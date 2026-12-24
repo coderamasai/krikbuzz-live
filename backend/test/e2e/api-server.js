@@ -8,7 +8,7 @@
  * Run `npm run build` first. Settings come from the environment, as for dist/main.js.
  */
 import 'reflect-metadata';
-import { Logger } from '@nestjs/common';
+import { ConsoleLogger, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { API_PREFIX } from '@krikbuzz/shared';
@@ -131,6 +131,9 @@ class ScriptedLanguageModel extends LanguageModel {
 }
 
 const testingModule = await Test.createTestingModule({ imports: [AppModule] })
+  // Logs as dist/main.js does. The logger of @nestjs/testing would keep only errors, and the
+  // multi-instance test reads more than that, such as `Works again` when Redis is back.
+  .setLogger(new ConsoleLogger())
   .overrideProvider(ContentModerator)
   .useValue(new MarkerModerator())
   .overrideProvider(COMMENTARY_MODEL)

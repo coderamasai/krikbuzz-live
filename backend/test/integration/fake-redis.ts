@@ -1,14 +1,31 @@
 import { createServer, type Server, type Socket } from 'node:net';
 
-type Subscriptions = { exact: Set<string>; patterns: Set<string> };
+/** What one connection has asked for: its channels, and version 2 or 3 of the protocol. */
+type Subscriptions = { exact: Set<string>; patterns: Set<string>; protocol: 2 | 3 };
 
 const bulk = (value: string) => `$${Buffer.byteLength(value, 'latin1')}\r\n${value}\r\n`;
-const push = (...parts: (string | number)[]) =>
-  `*${parts.length}\r\n${parts.map((part) => (typeof part === 'number' ? `:${part}\r\n` : bulk(part))).join('')}`;
+const item = (part: string | number) => (typeof part === 'number' ? `:${part}\r\n` : bulk(part));
+/** News from the server: an array in version 2 of the protocol, a push in version 3. */
+const push = (protocol: 2 | 3, ...parts: (string | number)[]) =>
+  `${protocol === 3 ? '>' : '*'}${parts.length}\r\n${parts.map(item).join('')}`;
+/** The answer to HELLO 3, as Redis 7 gives it. */
+const HELLO_3 =
+  '%7\r\n' +
+  [
+    ['server', 'redis'],
+    ['version', '7.2.0'],
+    ['proto', 3],
+    ['id', 1],
+    ['mode', 'standalone'],
+    ['role', 'master'],
+  ]
+    .map(([key, entry]) => bulk(String(key)) + item(entry!))
+    .join('') +
+  `${bulk('modules')}*0\r\n`;
 
 /**
- * NOT a Redis server. It speaks as much of the Redis protocol as publishing and
- * subscribing need, so that the tests can run without Redis and can end the
+ * NOT a Redis server. It speaks as much of the Redis protocol, in version 2 or 3, as
+ * publishing and subscribing need, so that the tests can run without Redis and can end the
  * connection at any moment. It says nothing about how a real server behaves.
  */
 export class FakeRedis {
@@ -34,7 +51,7 @@ export class FakeRedis {
   }
 
   private accept(socket: Socket): void {
-    const subscriptions: Subscriptions = { exact: new Set(), patterns: new Set() };
+    const subscriptions: Subscriptions = { exact: new Set(), patterns: new Set(), protocol: 2 };
     this.clients.set(socket, subscriptions);
     let input = '';
     socket.on('error', () => undefined);
@@ -74,10 +91,14 @@ export class FakeRedis {
         .map((channel) => {
           if (isAdding) set.add(channel);
           else set.delete(channel);
-          return push(kind, channel, own.exact.size + own.patterns.size);
+          return push(own.protocol, kind, channel, own.exact.size + own.patterns.size);
         })
         .join('');
     switch (name.toUpperCase()) {
+      case 'HELLO':
+        if (args[0] !== '3') return '-NOPROTO unsupported protocol version\r\n';
+        own.protocol = 3;
+        return HELLO_3;
       case 'SUBSCRIBE':
         return change('subscribe', own.exact, true);
       case 'PSUBSCRIBE':
@@ -98,14 +119,14 @@ export class FakeRedis {
   private publish(channel: string, message: string): number {
     this.published += 1;
     let receivers = 0;
-    for (const [socket, { exact, patterns }] of this.clients) {
+    for (const [socket, { exact, patterns, protocol }] of this.clients) {
       if (exact.has(channel)) {
-        socket.write(push('message', channel, message), 'latin1');
+        socket.write(push(protocol, 'message', channel, message), 'latin1');
         receivers += 1;
       }
       for (const pattern of patterns) {
         if (!channel.startsWith(pattern.replace(/\*$/, ''))) continue;
-        socket.write(push('pmessage', pattern, channel, message), 'latin1');
+        socket.write(push(protocol, 'pmessage', pattern, channel, message), 'latin1');
         receivers += 1;
       }
     }

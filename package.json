@@ -27,6 +27,8 @@
     "format:check": "prettier --check .",
     "test": "npm run build:shared && npm run test -w @krikbuzz/shared && npm run test -w @krikbuzz/backend && npm run test -w @krikbuzz/frontend",
     "test:integration": "npm run build:shared && npm run test:integration -w @krikbuzz/backend",
+    "test:redis": "npm run build:shared && npm run test:redis -w @krikbuzz/backend",
+    "test:multi-instance": "npm run build:shared && npm run build:backend && npm run test:multi-instance -w @krikbuzz/backend --",
     "test:e2e": "npm run build && npm run test:e2e -w @krikbuzz/frontend",
     "test:load": "npm run build:shared && npm run test:load -w @krikbuzz/backend --",
     "test:load:chat": "npm run build:shared && npm run test:load:chat -w @krikbuzz/backend --",

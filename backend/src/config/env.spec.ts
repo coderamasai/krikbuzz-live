@@ -117,6 +117,14 @@ describe('validateEnv', () => {
     expect(validate).not.toThrow(/s3cret/);
   });
 
+  it('never repeats a Redis connection string that it rejects', () => {
+    const validate = () =>
+      validateEnv({ ...required, REDIS_URL: 'https://default:s3cret@cache.internal.example:6380' });
+
+    expect(validate).toThrow('REDIS_URL');
+    expect(validate).not.toThrow(/s3cret|cache\.internal|6380/);
+  });
+
   it('lets database tools run without the application secrets', () => {
     expect(validateDatabaseEnv({ DATABASE_URL })).toEqual({ DATABASE_URL, DATABASE_SSL: false });
   });

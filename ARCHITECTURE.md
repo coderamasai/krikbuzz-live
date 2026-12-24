@@ -397,17 +397,56 @@ Socket.IO's fallback to long polling is switched off. It would need a load balan
 
 ### Several server processes
 
-Processes can share the work without knowing of each other. They agree through PostgreSQL: one of them bowls (see [Simulator](#simulator)), and the others find the ball at their next look, at most half a second later.
+Processes share the work without knowing of each other. They agree through PostgreSQL: one of them bowls (see [Simulator](#simulator)), AI jobs are leased row by row, and the chat and Ask limits are counted in tables. Everything a client is sent is read from PostgreSQL by sequence number, so it makes no difference which process a client is connected to, or which process stored the change.
 
-Redis can shorten that wait. With `REDIS_URL` set, processes pass on each announcement through the [Socket.IO Redis adapter](https://socket.io/docs/v4/redis-adapter/). It is only an accelerator: if Redis is down, everything goes on as without it, and the log says so once.
+**How a process hears of a change.** The process that stores a change announces it inside itself (`MatchChanges`), once the transaction has committed. The announcement names only the match and the kind of change: `match`, `predictions`, `chat`, `commentary` or `summary`. It carries no data. Every process also looks in PostgreSQL every half second for changes it was not told about (`LiveHub`). So without Redis, a change reaches the clients of the other processes at most about half a second later.
+
+**Redis passes the announcements on at once.** With `REDIS_URL` set, each process sends every announcement to the others through the [Socket.IO Redis adapter](https://socket.io/docs/v4/redis-adapter/) (`serverSideEmit`). A process that receives one reads the change from PostgreSQL, as if it had stored it. Since the notice carries no data and each client is served from PostgreSQL after its own cursor:
+
+- a lost notice costs only time: the next look finds the change;
+- a notice that arrives twice, or after the look, sends nothing twice;
+- Redis holds nothing that a restart could lose. The sequence numbers in PostgreSQL stay the only truth.
+
+**When Redis fails**
+
+| Situation                        | What happens                                                                                                                                                                                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Redis cannot be reached at start | The process starts anyway, and connects when Redis is there                                                                                                                                                                       |
+| Redis goes down                  | Announcements are dropped, not queued: a late notice is worth nothing, and a queue would grow for as long as the outage lasts. Clients get each change from the look every half second. Scoring, chat and AI never wait for Redis |
+| Redis comes back                 | Both connections of each process reconnect, tried after 100 ms and then twice as long each time, up to 5 seconds. The listening one subscribes again by itself                                                                    |
+| The password or address is wrong | The process works as without Redis, and says so in its log                                                                                                                                                                        |
+
+**Version 3 of the Redis protocol.** The connections speak RESP 3, which Redis has understood since version 6, and which is the default of the client (`redis`, node-redis). With RESP 2, node-redis 6.4 has a fault that the tests against a real Redis server found: a process that starts while Redis is down asks for its subscriptions then, and once Redis is back, it reads every message as the answer to a command, fails, and passes nothing on. With RESP 3, messages come in a form of their own, and the fault does not arise.
+
+Each Redis connection logs a problem once, and `Works again` when it ends. The log names the kind of problem and never the address, port, user or password: `ECONNREFUSED`, `Redis answered WRONGPASS`, `SocketClosedUnexpectedlyError` ([`redis.ts`](backend/src/live/redis.ts)). An invalid `REDIS_URL` stops the process with a message that names the variable but not its value.
+
+**What all processes share.** `DATABASE_URL`, `JWT_SECRET` and `REDIS_URL`. Each process checks every token itself: the signature with the shared key, then the account in PostgreSQL. So a token from one process works on every other, and a disabled account is refused by all of them at once.
+
+**What each process keeps to itself.** Live connections: a client whose process goes away reconnects to any process with its cursors, and gets what it missed first. The login and signup limits, which are counted in memory (see [Authentication](#authentication-and-authorization)): with several processes, an address can make that many attempts on each.
 
 | Set-up                     | `REDIS_URL`                                                                                     |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
 | One process                | Leave it out                                                                                    |
-| Several processes, locally | `redis://localhost:6379`                                                                        |
+| Several processes, locally | `redis://default:password@localhost:6379`                                                       |
 | Several, in production     | The same address for all processes, with a password and TLS: `rediss://user:password@host:6380` |
 
-**What has been tested.** Two server processes on one PostgreSQL, without Redis, including a restart. The Redis code has been tested only against a small stand-in written for the tests, not against a real Redis server. Try it with yours before you rely on it.
+**What has been tested.** Two server processes on one PostgreSQL without Redis, including a restart (`live-processes.spec.ts`), and against a real Redis server (Redis 8.12.2 for Windows, on one machine, on 23 December 2026):
+
+- `npm run test:redis`: several servers in one process, with Redis killed and started again, and servers that start while it is down. With RESP 3 in place it passed ten runs out of eleven. The other failed because the test began to count the log lines of the recovery too late; with that fixed, it passed six runs out of six.
+- `npm run test:multi-instance`: two separate API processes, one Redis server, one PostgreSQL database and 52 clients, through moving clients, a Redis outage and the crash of the process that bowls. Of seven runs, six passed. The other reported prediction events out of order because the script sorted their numbers as text, so that 1000 came before 999; the script was fixed. In all seven, no client missed or repeated a ball, chat message, commentary line, innings summary or prediction event.
+
+| Measured in the six runs that passed                             | Result                                                      |
+| ---------------------------------------------------------------- | ----------------------------------------------------------- |
+| Delay of a ball under normal conditions, every client            | P50 10–11 ms, P95 16–20 ms, P99 25–34 ms; the slowest 50 ms |
+| The same, for balls bowled by the other process                  | P50 10–11 ms, P95 19–21 ms, P99 24–35 ms                    |
+| Chat, commentary and prediction events under normal conditions   | P99 at most 23, 19 and 56 ms                                |
+| While Redis is down, a ball from the other process               | P50 248–270 ms, at most 488–559 ms: the half-second look    |
+| From the start of Redis until both processes listen to it again  | 1.30–1.34 s: the next attempt of the client                 |
+| Catch-up of 10 clients that move to the other process            | at most 16–128 ms                                           |
+| Catch-up of 26 clients after their process crashed and restarted | at most 198–268 ms                                          |
+| Gap between two balls when the other process takes over bowling  | 0.82–1.16 s                                                 |
+
+These are the numbers of one Windows machine on which all processes run together. A network between the processes and Redis adds its own delay.
 
 ### Behind a reverse proxy
 
@@ -462,7 +501,7 @@ A client may send an `Idempotency-Key`. Its first use is stored with the message
 
 5 messages per user in any 10 seconds, enforced by [`chat-rate-limiter.ts`](backend/src/chat/chat-rate-limiter.ts).
 
-**PostgreSQL, not memory and not Redis.** A limit in memory would start again with every restart and every server process. Redis is optional in this project and has never been tested against a real server, so the limit should not depend on it. PostgreSQL is the one service every process already shares. The cost is one small statement for each message, far less than the moderation that follows.
+**PostgreSQL, not memory and not Redis.** A limit in memory would start again with every restart and every server process. Redis is optional in this project, and each process must work without it, so the limit should not depend on it. PostgreSQL is the one service every process already shares. The cost is one small statement for each message, far less than the moderation that follows.
 
 **One statement counts and records.** `chat_rate_limits` holds the times of each user's recent attempts. An upsert drops the times that have left the window and adds the new one, but only if fewer than five remain. It locks the user's row, so of twenty attempts that arrive at the same moment exactly five get through; a test checks that. The window slides: one slot is free again when the oldest attempt is 10 seconds old, by the database's clock, which all processes share. The 429 says in `Retry-After` how long that is.
 

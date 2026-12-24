@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../node_modules/jest/bin/jest.js",
     "test:integration": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../node_modules/jest/bin/jest.js --config jest.integration.config.js --runInBand",
+    "test:redis": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../node_modules/jest/bin/jest.js --config jest.redis.config.js --runInBand",
+    "test:multi-instance": "node --disable-warning=ExperimentalWarning test/load/multi-instance-test.ts",
     "test:load": "node --disable-warning=ExperimentalWarning test/load/live-load-test.ts",
     "test:load:chat": "node --disable-warning=ExperimentalWarning test/load/chat-load-test.ts",
     "test:load:ai": "node --disable-warning=ExperimentalWarning test/load/ai-load-test.ts",

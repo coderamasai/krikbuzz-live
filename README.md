@@ -540,31 +540,60 @@ npm run user:set-role -- you@example.com admin
 
 The change applies at once, without a new login. Use `fan` instead of `admin` to undo it.
 
+## Running several API processes
+
+One API process is enough for development, and needs no Redis. Several processes can serve one match together: they share PostgreSQL, and with Redis each one hears of every change from the others at once. Without Redis they find out from PostgreSQL within half a second. How this works, and what happens when Redis fails, is in [ARCHITECTURE.md](ARCHITECTURE.md#several-server-processes).
+
+1. Start Redis 7 or later with a password, reachable only from the API servers. Any of these will do on Windows:
+   - Docker Desktop: `docker run -d --name krikbuzz-redis -p 127.0.0.1:6379:6379 redis:8 redis-server --requirepass <password>`
+   - WSL: `sudo apt install redis-server`, then set `requirepass` in `/etc/redis/redis.conf`.
+   - Without Docker or WSL: a Windows build of the Redis source, such as those of the [redis-windows](https://github.com/redis-windows/redis-windows/releases) project (a community build, not one from Redis Ltd.). Compare the archive's SHA-256 with the one on its release page (`Get-FileHash redis.zip`), unpack it, and run `redis-server.exe --bind 127.0.0.1 --port 6379 --requirepass <password>`. [Memurai](https://www.memurai.com/) is a commercial alternative.
+2. Add `REDIS_URL=redis://default:<password>@localhost:6379` to `backend/.env`. Every process must have the same `DATABASE_URL`, `JWT_SECRET` and `REDIS_URL`. Processes started from the same `backend/.env` have that already.
+3. Build once with `npm run build`, then start each process in its own terminal with its own port:
+
+```powershell
+# PowerShell, from backend/
+$env:PORT = '4001'; node dist/main.js
+$env:PORT = '4002'; node dist/main.js
+```
+
+```bash
+# bash, from backend/
+PORT=4001 node dist/main.js
+PORT=4002 node dist/main.js
+```
+
+4. Put a reverse proxy in front that sends `/api` and `/ws` to any of them (see [Behind a reverse proxy](ARCHITECTURE.md#behind-a-reverse-proxy)).
+
+Each process logs once if it cannot reach Redis, and `Works again` when it can. It never logs the address or password. `npm run test:multi-instance` runs two such processes against a Redis server of its own; see [docs/testing.md](docs/testing.md#several-server-processes).
+
 ## Commands
 
 Run these from the repository root.
 
-| Command                     | What it does                                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`               | Runs the API (port 4000) and web client (port 5173)                                                                       |
-| `npm run dev:backend`       | Runs only the API                                                                                                         |
-| `npm run dev:frontend`      | Runs only the web client                                                                                                  |
-| `npm run build`             | Builds all workspaces for production                                                                                      |
-| `npm run typecheck`         | Type-checks source and tests                                                                                              |
-| `npm run lint`              | Runs ESLint, with warnings treated as errors                                                                              |
-| `npm run format`            | Formats every file with Prettier (`format:check` to verify)                                                               |
-| `npm test`                  | Unit, component and HTTP tests; needs no database                                                                         |
-| `npm run test:integration`  | Backend tests on PostgreSQL; needs `TEST_DATABASE_URL`                                                                    |
-| `npm run test:e2e`          | Playwright tests on the production builds, then the innings summary test with a fast simulator; needs `TEST_DATABASE_URL` |
-| `npm run test:load`         | Follows a running match with 50 clients; see [docs/testing.md](docs/testing.md#load-test)                                 |
-| `npm run test:load:chat`    | 50 clients follow the chat while 10 fans post; see [docs/testing.md](docs/testing.md#chat-under-load)                     |
-| `npm run moderation:verify` | Asks the real Groq model about seven sample messages; needs `GROQ_API_KEY`                                                |
-| `npm run test:load:ai`      | Follows a running match and its AI commentary with 50 clients; see [docs/testing.md](docs/testing.md#ai-under-load)       |
-| `npm run ai:verify`         | Asks the real Groq models for sample commentary, answers and an innings summary; needs `GROQ_API_KEY`                     |
-| `npm run migration:run`     | Applies pending migrations                                                                                                |
-| `npm run migration:revert`  | Reverts the latest migration                                                                                              |
-| `npm run migration:show`    | Lists migrations and whether each is applied                                                                              |
-| `npm run user:set-role`     | Makes an existing user a `fan` or an `admin`                                                                              |
+| Command                       | What it does                                                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                 | Runs the API (port 4000) and web client (port 5173)                                                                            |
+| `npm run dev:backend`         | Runs only the API                                                                                                              |
+| `npm run dev:frontend`        | Runs only the web client                                                                                                       |
+| `npm run build`               | Builds all workspaces for production                                                                                           |
+| `npm run typecheck`           | Type-checks source and tests                                                                                                   |
+| `npm run lint`                | Runs ESLint, with warnings treated as errors                                                                                   |
+| `npm run format`              | Formats every file with Prettier (`format:check` to verify)                                                                    |
+| `npm test`                    | Unit, component and HTTP tests; needs no database                                                                              |
+| `npm run test:integration`    | Backend tests on PostgreSQL; needs `TEST_DATABASE_URL`                                                                         |
+| `npm run test:e2e`            | Playwright tests on the production builds, then the innings summary test with a fast simulator; needs `TEST_DATABASE_URL`      |
+| `npm run test:redis`          | Several servers with a real Redis server, including its failure; needs `REDIS_SERVER` and `TEST_DATABASE_URL`                  |
+| `npm run test:multi-instance` | Two API processes, real Redis and 52 clients through failures; see [docs/testing.md](docs/testing.md#several-server-processes) |
+| `npm run test:load`           | Follows a running match with 50 clients; see [docs/testing.md](docs/testing.md#load-test)                                      |
+| `npm run test:load:chat`      | 50 clients follow the chat while 10 fans post; see [docs/testing.md](docs/testing.md#chat-under-load)                          |
+| `npm run moderation:verify`   | Asks the real Groq model about seven sample messages; needs `GROQ_API_KEY`                                                     |
+| `npm run test:load:ai`        | Follows a running match and its AI commentary with 50 clients; see [docs/testing.md](docs/testing.md#ai-under-load)            |
+| `npm run ai:verify`           | Asks the real Groq models for sample commentary, answers and an innings summary; needs `GROQ_API_KEY`                          |
+| `npm run migration:run`       | Applies pending migrations                                                                                                     |
+| `npm run migration:revert`    | Reverts the latest migration                                                                                                   |
+| `npm run migration:show`      | Lists migrations and whether each is applied                                                                                   |
+| `npm run user:set-role`       | Makes an existing user a `fan` or an `admin`                                                                                   |
 
 ## Environment variables
 
@@ -581,7 +610,7 @@ Invalid values stop the application with a message that names each variable at f
 | `DATABASE_SSL`                  | No              | `false`                        | `true` to use TLS with certificate verification                                                                                                                                                                                                                                               |
 | `PORT`                          | No              | `4000`                         | API port                                                                                                                                                                                                                                                                                      |
 | `SIMULATOR_INTERVAL_MS`         | No              | `2500`                         | Time between two balls of the demo match, from 20 to 2800                                                                                                                                                                                                                                     |
-| `REDIS_URL`                     | No              |                                | Lets several server processes tell each other about new balls. Not needed for one                                                                                                                                                                                                             |
+| `REDIS_URL`                     | No              |                                | Lets several server processes tell each other at once about every change: balls, predictions, chat and AI text. Not needed for one. See [Running several API processes](#running-several-api-processes)                                                                                       |
 | `CORS_ORIGINS`                  | No              | `http://localhost:5173`        | Comma-separated browser origins allowed to call the API                                                                                                                                                                                                                                       |
 | `NODE_ENV`                      | No              | `development`                  | `development`, `test` or `production`                                                                                                                                                                                                                                                         |
 | `TEST_DATABASE_URL`             | No              |                                | Database for integration and end-to-end tests; must end in `_test`                                                                                                                                                                                                                            |
