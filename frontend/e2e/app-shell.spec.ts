@@ -85,21 +85,51 @@ test('keeps the search box in step with typing in the middle of a word', async (
   await expect(page).toHaveURL('/matches?search=abxyzcd');
 });
 
-test('fits every page from small phones to wide screens', async ({ page }) => {
-  for (const [path, heading] of Object.entries(PAGES)) {
-    await page.goto(path);
-    // A page that failed to render would pass the measurement below.
-    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+/**
+ * The elements that reach past the right edge of the window, to say in a failure which ones
+ * make the page wider than the screen. Those inside an element that clips them do not count.
+ * A string, like the measurement itself, as these tests are not compiled for the browser.
+ */
+const TOO_WIDE = `(() => {
+  const width = document.documentElement.clientWidth;
+  const isClipped = (element) => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (getComputedStyle(parent).overflowX !== 'visible' &&
+          parent.getBoundingClientRect().right <= width) return true;
+    }
+    return false;
+  };
+  return [...document.body.querySelectorAll('*')]
+    .filter((element) => element.getBoundingClientRect().right > width + 0.5)
+    .filter((element) => !isClipped(element))
+    .slice(0, 10)
+    .map((element) => {
+      const { left, right } = element.getBoundingClientRect();
+      const name = (element.getAttribute('aria-label') ?? element.textContent ?? '').trim();
+      return '<' + element.tagName.toLowerCase() + '> from ' + Math.round(left) + ' to ' +
+        Math.round(right) + ' px: "' + name.slice(0, 60) + '"';
+    });
+})()`;
 
+// Each width is a fresh load of the page. Headless Chromium can keep the media queries of the
+// old width for a page that is resized just after it renders, and measure a layout that no
+// width would give.
+for (const [path, heading] of Object.entries(PAGES)) {
+  test(`fits ${path} from small phones to wide screens`, async ({ page }) => {
     for (const width of [320, 390, 600, 900, 1280, 1920]) {
       await page.setViewportSize({ width, height: 800 });
+      await page.goto(path);
+      // A page that failed to render would pass the measurement below.
+      await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+
       const overflow = await page.evaluate<number>(
         'document.documentElement.scrollWidth - document.documentElement.clientWidth',
       );
-      expect(overflow, `${path} at ${width}px`).toBe(0);
+      const culprits = overflow === 0 ? [] : await page.evaluate<string[]>(TOO_WIDE);
+      expect(overflow, `${path} at ${width}px\n${culprits.join('\n')}`).toBe(0);
     }
-  }
-});
+  });
+}
 
 test('leaves the design preview out of the production build', async ({ page }) => {
   await page.goto('/preview');
