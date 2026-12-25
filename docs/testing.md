@@ -16,7 +16,7 @@
 
 To run one workspace's tests, add `-w`, for example `npm test -w @krikbuzz/frontend`.
 
-The latest recorded counts of the unit, integration and browser suites, and the commit and date they belong to, are in the [README](../README.md#test-results).
+The latest recorded counts of the unit, integration and browser suites, and the commit and date they belong to, are in the [README](../README.md#automated-tests). It lists [what was checked by hand and in production](../README.md#manual-and-production-checks) separately.
 
 ## Scoring and the simulator
 
@@ -158,6 +158,8 @@ The integration tests bowl a known sequence of balls, then compare every number 
 
 **No automated test calls Groq.** Integration tests use a scripted model (`fake-language-model.ts`) that writes plain lines and three plain highlights from the facts it is sent, and can be told to hang, fail or answer nonsense. The browser tests use the API from `backend/test/e2e/api-server.js`, whose model repeats the facts it is sent and fails on `OUTAGE`. Whether Groq's real models do their job is checked by `npm run ai:verify`, `npm run test:load:ai` and the runs listed in [ai.md](ai.md#what-has-been-verified).
 
+**No automated test uses a microphone** or a browser's speech service. Voice input was also tested by hand, successfully; the browser and device were not recorded.
+
 ## Wicket alerts
 
 | What must hold                                                                                                                                                               | Where it is tested                                                      |
@@ -180,7 +182,9 @@ The integration tests bowl a known sequence of balls, then compare every number 
 | The switch: nothing asked before the fan's click; on, off, blocked, signed out, unsupported, no keys on the server, a failed request                                         | `frontend/src/features/push/WicketAlerts.test.tsx`                      |
 | In the browser: the switch stores and removes the subscription on the real API, and survives a reload; the service worker shows an alert once, with the address of its match | `frontend/e2e/push.spec.ts`                                             |
 
-**No automated test reaches a push service.** The integration tests replace the sender, and the API of the browser tests discards messages. The test browser has no push service either, so `PushManager` is replaced by a stand-in, and the message that the service worker shows is delivered through Chromium's DevTools protocol. An alert that travels through a real push service has to be checked by hand: see [push-and-offline.md](push-and-offline.md#turning-it-on-in-production).
+**No automated test reaches a push service.** The integration tests replace the sender, and the API of the browser tests discards messages. The test browser has no push service either, so `PushManager` is replaced by a stand-in, and the message that the service worker shows is delivered through Chromium's DevTools protocol. An alert that travels through a real push service has to be checked by hand.
+
+**Checked by hand in production, 25 December 2026.** Chrome on Windows, with alerts turned on for the demo match on the deployed site, received the notification of a real wicket. This shows the way from the stored ball through the push service to the screen, for one browser. Retries, recovery after a crash, `Retry-After` and the removal of lapsed subscriptions were not part of it: they are covered by the automated tests above. Other browsers and phones have no recorded check. [push-and-offline.md](push-and-offline.md#turning-it-on-in-production) has the steps to repeat it.
 
 ### A crash while sending
 
@@ -199,7 +203,9 @@ Then it starts a new process, checks that it sends nothing again while the lease
 | In the browser: the score that the API gave is saved; without a network, a reload shows it under OFFLINE; back online, the live page returns, the connection is made again and the saved copy is replaced by the fresh one | `frontend/e2e/pwa.spec.ts`                                         |
 | A new version is announced, the first install is not                                                                                                                                                                       | `frontend/src/pwa/registerServiceWorker.test.ts`                   |
 
-To try both by hand on one machine, put VAPID keys in `backend/.env`, then run `npm run build`, `npm run dev:backend` and `npm run preview -w @krikbuzz/frontend`, and open <http://localhost:4173>. Browsers allow service workers and push on `localhost` without HTTPS.
+These tests run in Chromium against a production build on the test machine. On the deployed site, read-only requests on 25 December 2026 confirmed that the service worker and the manifest are served, the worker with `Cache-Control: no-cache`. Installing the app and reading the saved score offline there have no recorded check by hand; [push-and-offline.md](push-and-offline.md#turning-it-on-in-production) has the steps.
+
+To try wicket alerts and the offline scorecard by hand on one machine, put VAPID keys in `backend/.env`, then run `npm run build`, `npm run dev:backend` and `npm run preview -w @krikbuzz/frontend`, and open <http://localhost:4173>. Browsers allow service workers and push on `localhost` without HTTPS.
 
 ## Load test
 

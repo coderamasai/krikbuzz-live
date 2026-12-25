@@ -694,7 +694,7 @@ A fan can ask for a push notification on a browser whenever a wicket falls in a 
 
 **At least once, on purpose.** Sending to a push service and storing its answer cannot be one transaction, so a crash between the two leaves a choice: perhaps lose the alert, or perhaps send it twice. It is sent again, under the same notification ID, so that the second copy replaces the first in the push service (`Topic`) and on the screen (the tag). Conditions on the attempt number keep a late answer of an old attempt from disturbing a newer one.
 
-**The sender is behind an interface** (`PushSender`), which says whether a failure may pass. `WebPushSender` uses `web-push`: messages are encrypted for the browser (RFC 8291) and signed with a short-lived token made with the server's VAPID key. Without VAPID settings, an `UnconfiguredPushSender` takes its place: the push endpoints answer 503, alerts are marked skipped, and nothing else changes. The integration tests use a sender that records what it is asked to send.
+**The sender is behind an interface** (`PushSender`), which says whether a failure may pass. `WebPushSender` uses `web-push`: messages are encrypted for the browser (RFC 8291) and signed with a short-lived token made with the server's VAPID key. Without VAPID settings, an `UnconfiguredPushSender` takes its place: the push endpoints answer 503, alerts are marked skipped, and nothing else changes. The integration tests use a sender that records what it is asked to send; delivery through a real push service was checked by hand in production, see [docs/testing.md](docs/testing.md#wicket-alerts).
 
 **Trust.** Only addresses of known push services are accepted, so a fan cannot make the server send requests to a host of their choice. Addresses are never logged or returned, because whoever holds one can send that browser messages. A message contains public facts of the match only.
 
@@ -731,7 +731,7 @@ A fan can ask for a push notification on a browser whenever a wicket falls in a 
 - A polite live region tells screen readers the title of the new page, as a full page load would. Focus stays where it was, such as on the link in the navigation.
 - The mobile navigation closes when the address changes.
 
-**One origin.** The client calls `/api` and `/ws` on its own origin and a proxy forwards the request. Vite does this in development; a reverse proxy should do it in production. To host the API on another origin instead, set `VITE_API_BASE_URL` and `CORS_ORIGINS`. The client then looks for `/ws` at the root of that origin.
+**One origin.** The client calls `/api` and `/ws` on its own origin and a proxy forwards the request. Vite does this in development; a reverse proxy should do it in production. To host the API on another origin instead, set `VITE_API_BASE_URL` and `CORS_ORIGINS`. The client then looks for `/ws` at the root of that origin. The public deployment works this way: the client is on Vercel, and the API on Render with PostgreSQL on Neon.
 
 **The session is a token.** Redux holds the access token and nothing else about the user. Name and role always come from `GET /api/auth/me`, and if the API refuses the token, the client signs out. The role only decides what the menu says; the API decides what is allowed.
 

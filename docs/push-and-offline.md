@@ -5,7 +5,10 @@ Two features of the web client and the API, built only with open standards and f
 - **Wicket alerts.** A signed-in fan can ask for a push notification on this device whenever a wicket falls in a match, even while Krikbuzz Live is closed. They use the Web Push standard with VAPID keys and the `web-push` library; no paid service is involved.
 - **An installable app with an offline scorecard.** The web client can be installed like an app, opens without a network, and then shows the last score this device saved, marked as an old copy.
 
-**Status.** Both are in the code and pass the automated tests listed in [testing.md](testing.md#wicket-alerts). Neither has been tried in the deployment yet. Wicket alerts work there only once the three VAPID variables are set on Render, the two migrations `AddWicketAlerts` and `AddWicketAlertDeliveries` have been applied to the production database, and a real browser has subscribed and received an alert: [Turning it on in production](#turning-it-on-in-production) has the steps.
+**Status.** Both are deployed with commit `a148a5b`: the web client on Vercel, and the API on Render with its VAPID keys. The migrations `AddWicketAlerts` and `AddWicketAlertDeliveries` are applied to the production database on Neon and verified.
+
+- **Checked by hand in production:** Chrome on Windows received the notification of a real wicket, on 25 December 2026.
+- **Checked by automated tests:** everything listed in [testing.md](testing.md#wicket-alerts), with stand-ins for the push service. Retries, recovery after a crash, installing and the offline scorecard rest on these tests; no check by hand in production is recorded for them.
 
 ## What a fan sees
 
@@ -113,7 +116,7 @@ Set all three or none: the API does not start with only some of them, and it nam
 
 ## Turning it on in production
 
-The web client is on Vercel and the API on Render, with a PostgreSQL database of its own. None of the steps needs a paid plan.
+Steps 1 to 3 are done for the public deployment, with the web client on Vercel, the API on Render and PostgreSQL on Neon. Of the checks in step 4, the notification for a real wicket is recorded, in Chrome on Windows. The steps are kept here for another deployment and for repeating the checks. None of them needs a paid plan.
 
 **1. Apply the migrations to the production database.** From a machine with this version of the code, with the production connection string in the shell only, not in a file:
 
@@ -142,7 +145,7 @@ Values set in the shell take precedence over `backend/.env`, which is not change
 5. Turn the switch off: `DELETE /api/matches/demo/push-subscriptions` answers 204, and no more alerts come.
 6. For the offline scorecard: **Network > Offline**, then reload. The OFFLINE banner and the saved score appear. Back online, the live score returns.
 
-On Windows, Chrome's notifications must also be allowed in **Settings > System > Notifications**, and Do not disturb must be off. Only claim that alerts work in production after step 4 has shown a notification for a real wicket.
+On Windows, Chrome's notifications must also be allowed in **Settings > System > Notifications**, and Do not disturb must be off. Alerts are proven to work in a deployment only when a notification for a real wicket has appeared. A stored subscription or the test message of DevTools does not prove it, because neither involves a message from the API through the push service. On the public deployment this was seen in Chrome on Windows.
 
 ## The installable app
 
@@ -161,7 +164,7 @@ On Windows, Chrome's notifications must also be allowed in **Settings > System >
 
 **The saved score.** Each time the API or the live connection brings a match, the page saves its public facts: the match ID, teams, competition, status and result, and the current innings with its batting side, runs, wickets, overs, run rate, target, runs required and balls left. It saves the match on screen, and from the list of matches those that are being played. It keeps the three most recently saved matches. A copy is never replaced by one with an older ball, so an answer that was on its way while a newer ball arrived does not go back in time.
 
-**Never saved:** the login, the account, predictions, the leaderboard, chat messages, AI text and answers. Neither the service worker nor the saved score holds any response of the API; the copy is made from the score the page shows, field by field, and anything else the API adds is left out. (The login token is kept in `localStorage` too, as before, but separately and only while the fan is logged in.)
+**Never saved:** the batting and bowling tables, the ball-by-ball commentary, AI text and answers, the login, the account, predictions, the leaderboard and chat messages. Neither the service worker nor the saved score holds any response of the API; the copy is made from the score the page shows, field by field, and anything else the API adds is left out. (The login token is kept in `localStorage` too, as before, but separately and only while the fan is logged in.)
 
 **Stale data never wins.** The saved copy is shown only when the API cannot be reached and the page has no score of its own. It is never written into the page's data, so it cannot overwrite a newer score. When the network returns, the page fetches the match, reconnects and shows the current score, and saves that one.
 
@@ -176,11 +179,11 @@ On Windows, Chrome's notifications must also be allowed in **Settings > System >
 | Safari, iPhone and iPad              | Add to Home Screen         | Yes               | iOS and iPadOS 16.4 and later, only in the app on the Home Screen |
 | Brave                                | Yes                        | Yes               | Only with **Use Google services for push messaging** turned on    |
 
-This table follows what the browsers document; only Chromium has been tested. The automated tests run in Chromium, with stand-ins where a real push service would be needed: see [testing.md](testing.md#wicket-alerts).
+This table follows what the browsers document; it is not a list of tests. Wicket alerts were checked by hand in production in Chrome on Windows. The automated tests run in Chromium, with stand-ins where a real push service would be needed: see [testing.md](testing.md#wicket-alerts). The other browsers in the table have not been tested.
 
 ## Known limitations
 
-- **Not tried in production yet.** See [Turning it on in production](#turning-it-on-in-production).
+- **One browser checked with a real push service:** Chrome on Windows. Other browsers and phones have no recorded check: see [Browser support](#browser-support).
 - **At least once, not exactly once.** A process that dies between the push service's answer and storing it sends that message again. The second copy replaces the first, but a fan who had already dismissed it sees it again.
 - **Sent means taken by the push service,** not seen by the fan. A device that is offline for more than 5 minutes misses the wicket, and settings such as Do not disturb apply.
 - **There are limits to trying.** After about 50 minutes of failures, or an hour after the wicket, an alert is given up. After a crash, a message that was being sent waits for its lease to end, about a minute.
