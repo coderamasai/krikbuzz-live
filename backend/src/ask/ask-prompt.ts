@@ -16,6 +16,8 @@ Rules:
 - Speak of a target, a chase or a required run rate only when an innings in MATCH_DATA has a chase that is not null. Otherwise leave them out entirely, without saying that they do not apply.
 - If MATCH_DATA does not hold the answer, answer exactly: "${ASK_CANNOT_VERIFY}"
 - Never predict the future and never present speculation as fact. If asked who will win, say that it cannot be known with certainty.
+- standing says where the match stands. Name a winner only from standing.winner, which is set only once match.status is completed. Until then, say that the match is still in progress and that there is no winner yet. If standing.tied is true, the match ended in a tie and there is no winner.
+- A team in standing.aheadOnRunRate is ahead on the run rate only: say it in those words, never that it is winning or has won. If standing.aheadOnRunRate is null, do not say that either side is ahead.
 - Never speculate about injuries, emotions, intentions, tactics, the pitch, the weather or anything else that MATCH_DATA does not record.
 - Answer in at most three short sentences of plain text: no markdown, no lists, no quotation marks.
 
@@ -95,6 +97,27 @@ function mislabelled(answer: string, context: MatchContext): boolean {
   return false;
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The teams that an answer says have won, as in `Hawks won`, `Highland Hawks have beaten`, `the
+ * winners are Hawks` or `victory for Hawks`, by full name or by a word of it. The result of the
+ * previous playing of a simulated match is history, not a claim, and is left out.
+ */
+export function claimedWinners(answer: string, context: MatchContext): string[] {
+  const { previousRoundResult, teams } = context.match;
+  const text = previousRoundResult ? answer.split(previousRoundResult).join(' ') : answer;
+  return teams.filter((team) => {
+    const names = [team, ...team.split(' ').filter((word) => word.length >= 4)]
+      .map(escapeRegExp)
+      .join('|');
+    return new RegExp(
+      `\\b(?:${names})\\s+(?:have\\s+|has\\s+)?(?:won|wins?|beat(?:en)?)\\b|\\bwinners?\\s+(?:is|are|was|were)\\s+(?:the\\s+)?(?:${names})\\b|\\b(?:victory|win)\\s+for\\s+(?:the\\s+)?(?:${names})\\b`,
+      'i',
+    ).test(text);
+  });
+}
+
 /** Every number in the context, and those that each overs figure is made of. */
 export function contextNumbers(context: MatchContext): number[] {
   const numbers: number[] = [];
@@ -162,6 +185,10 @@ export function checkAnswer(raw: string, context: MatchContext): AnswerCheck {
   if (mislabelled(answer, context)) return { ok: false, reason: 'a number under the wrong name' };
   if (SPECULATION.test(answer) && !/\bcertain/i.test(answer)) {
     return { ok: false, reason: 'speculation' };
+  }
+  // Only a completed match has a winner, and only the one that its scorecards decide.
+  if (claimedWinners(answer, context).some((team) => team !== context.standing.winner)) {
+    return { ok: false, reason: 'a winner that the data does not have' };
   }
   if (INJURY.test(answer)) return { ok: false, reason: 'injury' };
   return { ok: true, answer };

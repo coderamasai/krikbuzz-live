@@ -8,6 +8,7 @@ import { MatchesService } from '../matches/matches.service.js';
 import { Player } from '../matches/player.entity.js';
 import { isLegal, totalRuns } from '../scoring/delivery.js';
 import { formatOvers } from '../scoring/rates.js';
+import { decideResult } from '../scoring/result.js';
 
 export interface BatterLine {
   name: string;
@@ -62,6 +63,30 @@ export interface InningsContext {
 }
 
 /**
+ * Where the match stands, decided in application code from the status and the scorecards.
+ * Being ahead is not winning: only a completed match has a winner.
+ */
+export interface Standing {
+  /**
+   * How far the match has got. `unknown` when the status and the scorecards do not fit together,
+   * such as a match that is live or completed without a scorecard.
+   */
+  phase: 'not started' | 'first innings' | 'innings break' | 'chase' | 'completed' | 'unknown';
+  /** The side that won. Null unless the match is completed with a result, and for a tie. */
+  winner: string | null;
+  /** True only for a completed match whose two innings ended level. */
+  tied: boolean;
+  /** True during a chase in which the scores are level and the match goes on. */
+  scoresLevel: boolean;
+  /**
+   * During a limited-overs chase in which a legal ball has been faced: the chasing side when its
+   * run rate is above the required run rate, the other side when it is below, and null when they
+   * are equal or there is no chase. A comparison of two rates, not a prediction.
+   */
+  aheadOnRunRate: string | null;
+}
+
+/**
  * The verified facts of a match: what Ask the Match may say. Every number is worked out here,
  * by the scoring engine or from the stored balls, and never by the language model.
  */
@@ -82,6 +107,7 @@ export interface MatchContext {
   };
   /** The innings of the current round, in the order they were played. */
   innings: InningsContext[];
+  standing: Standing;
   /** The innings in progress, if one is. */
   current: {
     innings: number;
@@ -199,6 +225,7 @@ export function toContext(
       previousRoundResult: detail.simulation?.previousResult ?? null,
     },
     innings,
+    standing: standingOf(detail.status, detail.result, innings),
     current: open
       ? {
           innings: open.number,
@@ -222,6 +249,51 @@ export function toContext(
         .map(({ name, team, wickets, runs, overs }) => ({ name, team, wickets, runs, overs })),
     },
   };
+}
+
+/**
+ * Where the match stands. A winner is named only for a completed match whose result is recorded
+ * and whose two innings are closed, by the same rule that the scoring engine decides results by.
+ */
+export function standingOf(
+  status: MatchContext['match']['status'],
+  result: string | null,
+  innings: readonly InningsContext[],
+): Standing {
+  const standing = (phase: Standing['phase'], more: Partial<Standing> = {}): Standing => ({
+    phase,
+    winner: null,
+    tied: false,
+    scoresLevel: false,
+    aheadOnRunRate: null,
+    ...more,
+  });
+  const [first, second, ...more] = innings;
+  if (more.length > 0) return standing('unknown');
+  if (status === 'scheduled') return standing(first ? 'unknown' : 'not started');
+  if (status === 'completed') {
+    if (!result || !first?.closed || !second?.closed) return standing('unknown');
+    const { winnerId } = decideResult(
+      { battingTeamId: first.battingTeam, runs: first.runs, wickets: first.wickets },
+      { battingTeamId: second.battingTeam, runs: second.runs, wickets: second.wickets },
+    );
+    return standing('completed', { winner: winnerId, tied: winnerId === null });
+  }
+  if (!first) return standing('unknown');
+  if (!first.closed) return second ? standing('unknown') : standing('first innings');
+  if (!second) return standing('innings break');
+  if (second.closed || !second.chase) return standing('unknown');
+
+  // Compared as they are shown, to two decimal places.
+  const { requiredRunRate } = second.chase;
+  const gap =
+    requiredRunRate === null || second.runRate === null
+      ? 0
+      : Math.round(second.runRate * 100) - Math.round(requiredRunRate * 100);
+  return standing('chase', {
+    scoresLevel: second.runs === first.runs,
+    aheadOnRunRate: gap > 0 ? second.battingTeam : gap < 0 ? first.battingTeam : null,
+  });
 }
 
 function toInnings(

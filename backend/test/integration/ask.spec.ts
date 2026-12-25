@@ -82,6 +82,11 @@ async function expected(dataSource: DataSource) {
      WHERE i.match_id = $1 ORDER BY i.created_at DESC LIMIT 1`,
     [DEMO_MATCH_ID],
   );
+  const [fielding] = await dataSource.query<[{ name: string }]>(
+    `SELECT t.name FROM matches m JOIN teams t ON t.id IN (m.home_team_id, m.away_team_id)
+     WHERE m.id = $1 AND t.name <> $2`,
+    [DEMO_MATCH_ID, team.name],
+  );
   return {
     ...totals,
     extras: totals.wides + totals.no_balls + totals.byes + totals.leg_byes,
@@ -90,8 +95,55 @@ async function expected(dataSource: DataSource) {
     topScorer: top,
     topWicketTaker: taker,
     battingTeam: team.name,
+    fieldingTeam: fielding.name,
   };
 }
+
+/** 16 all out from 16 legal balls. */
+const ALL_OUT: Change[] = [
+  runs(4),
+  wicket,
+  runs(1),
+  wicket,
+  runs(2),
+  wicket,
+  dot,
+  wicket,
+  runs(6),
+  wicket,
+  wicket,
+  runs(3),
+  wicket,
+  wicket,
+  wicket,
+  wicket,
+];
+
+/** Each innings of the demo match, worked out from its stored balls with SQL. */
+async function sides(dataSource: DataSource) {
+  const rows = await dataSource.query<
+    { team: string; runs: number; wickets: number; legal: number; squad: number }[]
+  >(
+    `SELECT t.name AS team,
+            sum(b.runs_off_bat + b.wides + b.no_balls + b.byes + b.leg_byes)::int AS runs,
+            count(b.dismissed_player_id)::int AS wickets,
+            count(*) FILTER (WHERE b.wides = 0 AND b.no_balls = 0)::int AS legal,
+            (SELECT count(*)::int FROM players p WHERE p.team_id = t.id) AS squad
+     FROM innings i JOIN teams t ON t.id = i.batting_team_id JOIN balls b ON b.innings_id = i.id
+     WHERE i.match_id = $1 GROUP BY i.number, t.id, t.name ORDER BY i.number`,
+    [DEMO_MATCH_ID],
+  );
+  const overs = (legal: number) => `${Math.floor(legal / 6)}.${legal % 6}`;
+  return rows.map((row) => ({ ...row, overs: overs(row.legal) }));
+}
+
+/** The MATCH_DATA that a request to the model carried. */
+const matchData = (input: string) =>
+  JSON.parse(input.split('\n')[1]!) as {
+    match: { status: string; result: string | null };
+    innings: { battingTeam: string; runs: number; wickets: number; overs: string }[];
+    standing: Record<string, unknown>;
+  };
 
 describe('Ask the Match', () => {
   let app: TestApp;
@@ -139,6 +191,14 @@ describe('Ask the Match', () => {
       await resetDemoMatch(dataSource);
       expect(await answer('What is the current score?')).toBe(
         'The match has not started yet, so there are no runs or wickets to report.',
+      );
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it('says that neither side is ahead and there is no winner, without asking the model', async () => {
+      await resetDemoMatch(dataSource);
+      expect(await answer('Great match! Who is winning?')).toBe(
+        'The match has not started yet, so neither side is ahead and there is no winner.',
       );
       expect(model.requests).toHaveLength(0);
     });
@@ -262,6 +322,14 @@ describe('Ask the Match', () => {
       expect(model.requests).toHaveLength(0);
     });
 
+    it('answers who is winning while the first innings is batted, and names no winner', async () => {
+      const text = await answer('Great match! Who is winning?');
+      expect(text).toBe(
+        `The match is still in progress, so there is no winner yet. Neither side is ahead: ${facts.battingTeam} are batting first, ${facts.runs}/${facts.wickets} after ${facts.overs} overs, and ${facts.fieldingTeam} have not batted yet.`,
+      );
+      expect(model.requests).toHaveLength(0);
+    });
+
     it.each([
       "What is the batter's career average?",
       'How many runs did they score in the previous match?',
@@ -315,6 +383,40 @@ describe('Ask the Match', () => {
         expect(sent!.instructions).not.toContain(question);
       });
 
+      it('sends the latest scorecard, the status and where the match stands', async () => {
+        model.respond = () => JSON.stringify({ answer: ASK_CANNOT_VERIFY });
+        await answer(question);
+
+        const data = matchData(model.requests[0]!.input);
+        expect(data.match).toMatchObject({ status: 'live', result: null });
+        expect(data.innings).toEqual([
+          expect.objectContaining({
+            battingTeam: facts.battingTeam,
+            runs: facts.runs,
+            wickets: facts.wickets,
+            overs: facts.overs,
+          }),
+        ]);
+        expect(data.standing).toEqual({
+          phase: 'first innings',
+          winner: null,
+          tied: false,
+          scoresLevel: false,
+          aheadOnRunRate: null,
+        });
+        expect(model.requests[0]!.instructions).toContain(
+          'Name a winner only from standing.winner',
+        );
+      });
+
+      it('throws away an answer that names a winner before the match is over', async () => {
+        model.respond = () =>
+          JSON.stringify({ answer: `${facts.battingTeam} have won the match.` });
+
+        expect(await answer(question)).toBe(ASK_CANNOT_VERIFY);
+        expect(model.requests).toHaveLength(2);
+      });
+
       it('says it cannot verify what the data does not hold', async () => {
         expect(await answer('What did the captain say at the toss?')).toBe(ASK_CANNOT_VERIFY);
         expect(model.requests).toHaveLength(1);
@@ -361,6 +463,128 @@ describe('Ask the Match', () => {
         expect(await answer('What is the score?')).toContain(`${facts.runs}/${facts.wickets}`);
       });
     });
+  });
+
+  describe('who is winning, from the stored balls', () => {
+    const question = 'Great match! Who is winning?';
+    /** Plays these balls from the start, and returns both innings as SQL sees them. */
+    const play = async (balls: Change[]) => {
+      await resetDemoMatch(dataSource);
+      await bowlAll(app, balls);
+      const [first, second] = await sides(dataSource);
+      return { first: first!, second: second! };
+    };
+    const rate = (runs: number, balls: number) => ((runs * 6) / balls).toFixed(2);
+    const inProgress = 'The match is still in progress, so there is no winner yet.';
+
+    afterAll(async () => {
+      await resetDemoMatch(dataSource);
+    });
+
+    it('names the chasing side as ahead on the run rate, but not as the winner', async () => {
+      const { first, second } = await play([...ALL_OUT, runs(6), runs(4)]);
+      const needed = first.runs + 1 - second.runs;
+      const left = 120 - second.legal;
+      expect({ first: first.runs, second: second.runs, needed, left }).toEqual({
+        first: 16,
+        second: 10,
+        needed: 7,
+        left: 118,
+      });
+
+      expect(await answer(question)).toBe(
+        `${inProgress} ${second.team} are ${second.runs}/${second.wickets} after ${second.overs} overs. ${second.team} need ${needed} runs from ${left} balls to reach their target of ${first.runs + 1}, with ${second.squad - 1 - second.wickets} wickets in hand. On the run rate, ${second.team} are ahead: they score ${rate(second.runs, second.legal)} an over against the ${rate(needed, left)} they need.`,
+      );
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it('names the side that bowls as ahead on the run rate when the chase is behind it', async () => {
+      const { first, second } = await play([...ALL_OUT, dot]);
+      const needed = first.runs + 1 - second.runs;
+      const left = 120 - second.legal;
+
+      const text = await answer(question);
+      expect(text.startsWith(inProgress)).toBe(true);
+      expect(text).toContain(
+        `On the run rate, ${first.team} are ahead: ${second.team} score ${rate(second.runs, second.legal)} an over against the ${rate(needed, left)} they need.`,
+      );
+    });
+
+    it('says when the scores are level, and that there is still no winner', async () => {
+      const { first, second } = await play([...ALL_OUT, runs(6), runs(6), runs(4)]);
+      expect(second.runs).toBe(first.runs);
+
+      const text = await answer(question);
+      expect(text).toBe(
+        `${inProgress} ${second.team} are ${second.runs}/0 after ${second.overs} overs. The scores are level at ${first.runs}. ${second.team} need 1 run from ${120 - second.legal} balls to reach their target of ${first.runs + 1}, with ${second.squad - 1} wickets in hand. On the run rate, ${second.team} are ahead: they score ${rate(second.runs, second.legal)} an over against the ${rate(1, 120 - second.legal)} they need.`,
+      );
+    });
+
+    it('names the winner once the match is completed, and accepts only that winner from the model', async () => {
+      const { first, second } = await play([...ALL_OUT, runs(6), runs(6), runs(6)]);
+      const [{ status }] = await dataSource.query<[{ status: string }]>(
+        'SELECT status FROM matches WHERE id = $1',
+        [DEMO_MATCH_ID],
+      );
+      expect(status).toBe('completed');
+
+      const result = `${second.team} won by ${10 - second.wickets} wickets`;
+      expect(await answer(question)).toBe(
+        `The match is over: ${result}. ${first.team} finished on ${first.runs}/${first.wickets} after ${first.overs} overs, and ${second.team} finished on ${second.runs}/${second.wickets} after ${second.overs} overs.`,
+      );
+      expect(await answer('Who will win?')).toBe(`The match is over: ${result}.`);
+      expect(model.requests).toHaveLength(0);
+
+      const open = 'Describe the match in plain words.';
+      model.respond = () => JSON.stringify({ answer: `${first.team} won the match.` });
+      expect(await answer(open)).toBe(ASK_CANNOT_VERIFY);
+      expect(model.requests).toHaveLength(2);
+      expect(matchData(model.requests[0]!.input).standing).toMatchObject({
+        phase: 'completed',
+        winner: second.team,
+        tied: false,
+      });
+
+      model.respond = () => JSON.stringify({ answer: `${result}.` });
+      expect(await answer(open)).toBe(`${result}.`);
+    });
+
+    it('says that a tied match has no winner', async () => {
+      const { first, second } = await play([
+        ...ALL_OUT,
+        runs(6),
+        runs(6),
+        runs(4),
+        ...Array.from({ length: 10 }, () => wicket),
+      ]);
+      expect([first.runs, second.runs, second.wickets]).toEqual([16, 16, 10]);
+      const context = await app.get(MatchContextService).build(DEMO_MATCH_ID);
+      expect(context.match).toMatchObject({ status: 'completed', result: 'Match tied' });
+
+      const text = await answer(question);
+      expect(text).toBe(
+        `The match is over and ended in a tie, so there is no winner: ${first.team} and ${second.team} both made ${first.runs}.`,
+      );
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it.each(['live', 'completed'])(
+      'says it cannot verify where a %s match without a scorecard stands, and names no winner',
+      async (status) => {
+        await resetDemoMatch(dataSource);
+        // A match that has started must have a start time; its balls are what is missing.
+        await dataSource.query('UPDATE matches SET status = $2, starts_at = now() WHERE id = $1', [
+          DEMO_MATCH_ID,
+          status,
+        ]);
+
+        const text = await answer(question);
+        expect(text).toBe(
+          `${ASK_CANNOT_VERIFY} The scorecard does not show where this match stands, so I won't say who is ahead or who has won.`,
+        );
+        expect(model.requests).toHaveLength(0);
+      },
+    );
   });
 
   describe('requests', () => {

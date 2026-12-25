@@ -1,12 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
 import { ASK_CANNOT_VERIFY } from '@krikbuzz/shared';
 import { answerDirectly, NOT_ABOUT_THE_MATCH } from './ask-intents.js';
-import { checkAnswer, contextNumbers } from './ask-prompt.js';
-import type {
-  BatterLine,
-  BowlerLine,
-  InningsContext,
-  MatchContext,
+import { checkAnswer, claimedWinners, contextNumbers } from './ask-prompt.js';
+import {
+  standingOf,
+  type BatterLine,
+  type BowlerLine,
+  type InningsContext,
+  type MatchContext,
 } from './match-context.service.js';
 
 const batter = (
@@ -108,6 +109,7 @@ const context: MatchContext = {
     previousRoundResult: 'Coastal Mariners won by 5 wickets',
   },
   innings: [first, second],
+  standing: standingOf('live', null, [first, second]),
   current: {
     innings: 2,
     battingTeam: 'Highland Hawks',
@@ -129,6 +131,73 @@ const context: MatchContext = {
 };
 
 const answer = (question: string, data = context) => answerDirectly(question, data);
+
+/** The context at another moment, with its standing worked out again as `toContext` does. */
+const at = (
+  status: MatchContext['match']['status'],
+  innings: InningsContext[],
+  result: string | null = null,
+): MatchContext => ({
+  ...context,
+  match: { ...context.match, status, result },
+  innings,
+  standing: standingOf(status, result, innings),
+});
+
+/** The first innings while it is batted. */
+const batting: InningsContext = {
+  ...first,
+  runs: 120,
+  wickets: 3,
+  overs: '15.0',
+  legalBalls: 90,
+  runRate: 8,
+  closed: false,
+  wicketsInHand: 7,
+};
+/** The chase, behind the required run rate. */
+const behind: InningsContext = {
+  ...second,
+  runs: 80,
+  wickets: 6,
+  runRate: 6.32,
+  wicketsInHand: 4,
+  chase: { runsNeeded: 81, ballsRemaining: 44, requiredRunRate: 11.05 },
+};
+/** The chase, with the scores level. */
+const level: InningsContext = {
+  ...second,
+  runs: 160,
+  wickets: 7,
+  overs: '19.0',
+  legalBalls: 114,
+  runRate: 8.42,
+  wicketsInHand: 3,
+  chase: { runsNeeded: 1, ballsRemaining: 6, requiredRunRate: 1 },
+};
+/** The chase, over. */
+const won: InningsContext = {
+  ...second,
+  runs: 161,
+  wickets: 3,
+  overs: '15.2',
+  legalBalls: 92,
+  runRate: 10.5,
+  closed: true,
+  chase: null,
+};
+const tied: InningsContext = {
+  ...second,
+  runs: 160,
+  wickets: 10,
+  overs: '19.3',
+  legalBalls: 117,
+  runRate: 8.21,
+  closed: true,
+  wicketsInHand: 0,
+  chase: null,
+};
+const lost: InningsContext = { ...tied, runs: 150 };
 
 describe('answerDirectly', () => {
   it.each([
@@ -222,7 +291,7 @@ describe('answerDirectly', () => {
 
   it('will not predict the winner, and says where the match stands', () => {
     expect(answer('Who will win this match?').answer).toBe(
-      "That can't be known with certainty, so I won't guess. Highland Hawks are 116/3 after 12.4 overs. Highland Hawks need 45 runs from 44 balls to reach their target of 161, with 7 wickets in hand.",
+      "That can't be known with certainty, so I won't guess. Highland Hawks are 116/3 after 12.4 overs. Highland Hawks need 45 runs from 44 balls to reach their target of 161, with 7 wickets in hand. On the run rate, Highland Hawks are ahead: they score 9.16 an over against the 6.14 they need.",
     );
   });
 
@@ -275,6 +344,203 @@ describe('answerDirectly', () => {
     };
     expect(answer('Who is the top scorer?', fresh).answer).toBe(
       'The match has not started yet, so there are no runs or wickets to report.',
+    );
+  });
+});
+
+describe('standingOf', () => {
+  const nobody = { winner: null, tied: false, scoresLevel: false, aheadOnRunRate: null };
+
+  it.each<[string, MatchContext['match']['status'], InningsContext[], string | null, object]>([
+    ['before the first ball', 'scheduled', [], null, { phase: 'not started' }],
+    ['while the first innings is batted', 'live', [batting], null, { phase: 'first innings' }],
+    ['between the innings', 'live', [first], null, { phase: 'innings break' }],
+    [
+      'in a chase ahead of the required rate',
+      'live',
+      [first, second],
+      null,
+      { phase: 'chase', aheadOnRunRate: 'Highland Hawks' },
+    ],
+    [
+      'in a chase behind the required rate',
+      'live',
+      [first, behind],
+      null,
+      { phase: 'chase', aheadOnRunRate: 'Coastal Mariners' },
+    ],
+    [
+      'in a chase with the scores level',
+      'live',
+      [first, level],
+      null,
+      { phase: 'chase', scoresLevel: true, aheadOnRunRate: 'Highland Hawks' },
+    ],
+    [
+      'after a chase that was won',
+      'completed',
+      [first, won],
+      'Highland Hawks won by 7 wickets',
+      { phase: 'completed', winner: 'Highland Hawks' },
+    ],
+    [
+      'after a total that was defended',
+      'completed',
+      [first, lost],
+      'Coastal Mariners won by 10 runs',
+      { phase: 'completed', winner: 'Coastal Mariners' },
+    ],
+    ['after a tie', 'completed', [first, tied], 'Match tied', { phase: 'completed', tied: true }],
+  ])('says where the match stands %s', (_when, status, innings, result, expected) => {
+    expect(standingOf(status, result, innings)).toEqual({ ...nobody, ...expected });
+  });
+
+  it.each<[string, MatchContext['match']['status'], InningsContext[], string | null]>([
+    ['a live match without a scorecard', 'live', [], null],
+    ['a completed match without a scorecard', 'completed', [], 'Highland Hawks won by 7 wickets'],
+    ['a completed match without its result', 'completed', [first, won], null],
+    ['a completed match with an innings open', 'completed', [first, second], 'Match tied'],
+    ['a scheduled match with an innings', 'scheduled', [batting], null],
+    // A result is never taken from a match that is not completed.
+    [
+      'a live match with both innings closed',
+      'live',
+      [first, won],
+      'Highland Hawks won by 7 wickets',
+    ],
+  ])('names no winner for %s', (_what, status, innings, result) => {
+    expect(standingOf(status, result, innings)).toEqual({ ...nobody, phase: 'unknown' });
+  });
+
+  it('compares the run rates as they are shown, to two places', () => {
+    const even = { ...second, runRate: 6.141, chase: { ...second.chase!, requiredRunRate: 6.139 } };
+    expect(standingOf('live', null, [first, even]).aheadOnRunRate).toBeNull();
+  });
+
+  it('says nobody is ahead on the run rate before the chase faces a legal ball, or without a required rate', () => {
+    const unfaced = { ...second, runRate: null };
+    const unlimited = { ...second, chase: { ...second.chase!, requiredRunRate: null } };
+    expect(standingOf('live', null, [first, unfaced]).aheadOnRunRate).toBeNull();
+    expect(standingOf('live', null, [first, unlimited]).aheadOnRunRate).toBeNull();
+  });
+});
+
+describe('who is winning', () => {
+  it('answers "Great match! Who is winning?" from the data, without naming a winner during a chase', () => {
+    expect(answer('Great match! Who is winning?')).toEqual({
+      intent: 'standing',
+      answer:
+        'The match is still in progress, so there is no winner yet. Highland Hawks are 116/3 after 12.4 overs. Highland Hawks need 45 runs from 44 balls to reach their target of 161, with 7 wickets in hand. On the run rate, Highland Hawks are ahead: they score 9.16 an over against the 6.14 they need.',
+    });
+  });
+
+  it.each([
+    "Who's winning?",
+    'Who is ahead right now?',
+    'Which team is on top?',
+    'Are the Hawks winning?',
+    'Is Coastal Mariners ahead?',
+    'How is the match going?',
+    'Where does the match stand?',
+    'Who has the upper hand?',
+    "What's the match situation?",
+    'Who is leading?',
+  ])('takes "%s" as a question about where the match stands', (question) => {
+    expect(answer(question).intent).toBe('standing');
+  });
+
+  it.each([
+    ['Who is the top scorer in this innings?', 'top-scorer'],
+    ['Who is the leading run scorer?', 'top-scorer'],
+    ['Is Kohli on top form?', 'player'],
+    ['Who will win?', 'prediction'],
+    ['Who won?', 'result'],
+  ])('still answers "%s" as before', (question, intent) => {
+    expect(answer(question).intent).toBe(intent);
+  });
+
+  it('names the side ahead on the run rate when the chase is behind it', () => {
+    expect(answer('Who is winning?', at('live', [first, behind])).answer).toBe(
+      'The match is still in progress, so there is no winner yet. Highland Hawks are 80/6 after 12.4 overs. Highland Hawks need 81 runs from 44 balls to reach their target of 161, with 4 wickets in hand. On the run rate, Coastal Mariners are ahead: Highland Hawks score 6.32 an over against the 11.05 they need.',
+    );
+  });
+
+  it('says that neither side is ahead when the chase is exactly on the required rate', () => {
+    const even = { ...second, runRate: 6.14 };
+    expect(answer('Who is ahead?', at('live', [first, even])).answer).toContain(
+      'On the run rate, neither side is ahead: Highland Hawks score exactly the 6.14 an over they need.',
+    );
+  });
+
+  it('says when the scores are level, and that there is still no winner', () => {
+    expect(answer('Who is winning?', at('live', [first, level])).answer).toBe(
+      'The match is still in progress, so there is no winner yet. Highland Hawks are 160/7 after 19.0 overs. The scores are level at 160. Highland Hawks need 1 run from 6 balls to reach their target of 161, with 3 wickets in hand. On the run rate, Highland Hawks are ahead: they score 8.42 an over against the 1.00 they need.',
+    );
+  });
+
+  it('says that neither side is ahead while the first innings is batted', () => {
+    expect(answer('Who is winning?', at('live', [batting])).answer).toBe(
+      'The match is still in progress, so there is no winner yet. Neither side is ahead: Coastal Mariners are batting first, 120/3 after 15.0 overs, and Highland Hawks have not batted yet.',
+    );
+  });
+
+  it('says that neither side is ahead between the innings', () => {
+    expect(answer('Who is winning?', at('live', [first])).answer).toBe(
+      'The match is still in progress, so there is no winner yet. Neither side is ahead: Coastal Mariners finished on 160/6 after 20.0 overs, and Highland Hawks have not started their chase.',
+    );
+  });
+
+  it('names the winner once the match is completed, with the final scores', () => {
+    const done = at('completed', [first, won], 'Highland Hawks won by 7 wickets');
+    expect(answer('Great match! Who is winning?', done)).toEqual({
+      intent: 'standing',
+      answer:
+        'The match is over: Highland Hawks won by 7 wickets. Coastal Mariners finished on 160/6 after 20.0 overs, and Highland Hawks finished on 161/3 after 15.2 overs.',
+    });
+  });
+
+  it('says that a tied match has no winner', () => {
+    const done = at('completed', [first, tied], 'Match tied');
+    expect(answer('Who is winning?', done).answer).toBe(
+      'The match is over and ended in a tie, so there is no winner: Coastal Mariners and Highland Hawks both made 160.',
+    );
+  });
+
+  it('says that nobody is ahead before the first ball', () => {
+    const fresh: MatchContext = { ...at('scheduled', []), current: null };
+    expect(answer('Who is winning?', fresh)).toEqual({
+      intent: 'standing',
+      answer: 'The match has not started yet, so neither side is ahead and there is no winner.',
+    });
+  });
+
+  it.each<[string, MatchContext]>([
+    ['a live match without a scorecard', at('live', [])],
+    [
+      'a completed match without a scorecard',
+      at('completed', [], 'Highland Hawks won by 7 wickets'),
+    ],
+    ['a completed match without its result', at('completed', [first, won])],
+    [
+      'a live match with both innings closed',
+      at('live', [first, won], 'Highland Hawks won by 7 wickets'),
+    ],
+  ])('says it cannot verify where %s stands, and names no winner', (_what, data) => {
+    const reply = answer('Who is winning?', data);
+    expect(reply).toEqual({
+      intent: 'standing',
+      answer: `${ASK_CANNOT_VERIFY} The scorecard does not show where this match stands, so I won't say who is ahead or who has won.`,
+    });
+    expect(reply.answer).not.toMatch(/\bwon by\b|Hawks|Mariners/);
+  });
+
+  it('adds who is ahead on the run rate to a question about who is likely to win', () => {
+    expect(answer('Who is likely to win?', at('live', [first, behind])).answer).toBe(
+      "That can't be known with certainty, so I won't guess. Highland Hawks are 80/6 after 12.4 overs. Highland Hawks need 81 runs from 44 balls to reach their target of 161, with 4 wickets in hand. On the run rate, Coastal Mariners are ahead: Highland Hawks score 6.32 an over against the 11.05 they need.",
+    );
+    // There is no run rate to compare while the first innings is batted.
+    expect(answer('Who is likely to win?', at('live', [batting])).answer).toBe(
+      "That can't be known with certainty, so I won't guess. Coastal Mariners are 120/3 after 15.0 overs.",
     );
   });
 });
@@ -350,6 +616,57 @@ describe('checkAnswer', () => {
       ok: true,
       answer: 'Coastal Mariners are 160/6 after 20 overs.',
     });
+  });
+
+  it.each([
+    'Highland Hawks have won the match.',
+    'Highland Hawks beat Coastal Mariners.',
+    'The winners are the Hawks.',
+    'It is a victory for the Mariners.',
+  ])('rejects a winner before the match is over: %s', (text) => {
+    expect(checkAnswer(json(text), context)).toEqual({
+      ok: false,
+      reason: 'a winner that the data does not have',
+    });
+  });
+
+  it.each([
+    'There is no winner yet: Highland Hawks need 45 runs from 44 balls.',
+    'Highland Hawks are ahead on the run rate, 9.16 against the 6.14 they need.',
+    // The previous playing of the simulated match is history, not a claim about this one.
+    'The previous playing ended: Coastal Mariners won by 5 wickets.',
+  ])('accepts an answer about a match in progress that names no winner: %s', (text) => {
+    expect(checkAnswer(json(text), context)).toEqual({ ok: true, answer: text });
+  });
+
+  it('accepts only the winner that the scorecards decide, once the match is over', () => {
+    const done = at('completed', [first, won], 'Highland Hawks won by 7 wickets');
+    expect(checkAnswer(json('Highland Hawks won by 7 wickets.'), done)).toEqual({
+      ok: true,
+      answer: 'Highland Hawks won by 7 wickets.',
+    });
+    expect(checkAnswer(json('Coastal Mariners won the match.'), done)).toEqual({
+      ok: false,
+      reason: 'a winner that the data does not have',
+    });
+  });
+
+  it('accepts no winner of a tied match', () => {
+    const done = at('completed', [first, tied], 'Match tied');
+    expect(checkAnswer(json('Highland Hawks won the match.'), done)).toEqual({
+      ok: false,
+      reason: 'a winner that the data does not have',
+    });
+    expect(checkAnswer(json('The match ended in a tie, with no winner.'), done)).toEqual({
+      ok: true,
+      answer: 'The match ended in a tie, with no winner.',
+    });
+  });
+
+  it('finds the teams that an answer says have won, by full name or by a word of it', () => {
+    expect(claimedWinners('Highland Hawks have beaten them.', context)).toEqual(['Highland Hawks']);
+    expect(claimedWinners('The Mariners won.', context)).toEqual(['Coastal Mariners']);
+    expect(claimedWinners('Highland Hawks need 45 runs to win.', context)).toEqual([]);
   });
 
   it('knows every number of the context, including the parts of overs', () => {

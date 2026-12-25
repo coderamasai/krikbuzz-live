@@ -196,7 +196,7 @@ flowchart TD
 
 ### The context
 
-`MatchContextService` ([`match-context.service.ts`](../backend/src/ask/match-context.service.ts)) reads the match, its innings and its balls, and lets the scoring engine work out the rest. For each innings of the current round it has the score, overs, run rate, extras by kind, every batter's runs, balls, fours, sixes and strike rate, every bowler's overs, maidens, runs, wickets and economy, the partnership, the fall of wickets, and for a chase the target, runs needed, balls left and required rate. Then the players at the crease and the bowler, the last six deliveries, and the top three run scorers and wicket takers, ranked in code. Only this goes to the model, as JSON.
+`MatchContextService` ([`match-context.service.ts`](../backend/src/ask/match-context.service.ts)) reads the match, its innings and its balls, and lets the scoring engine work out the rest. For each innings of the current round it has the score, overs, run rate, extras by kind, every batter's runs, balls, fours, sixes and strike rate, every bowler's overs, maidens, runs, wickets and economy, the partnership, the fall of wickets, and for a chase the target, runs needed, balls left and required rate. Then the players at the crease and the bowler, the last six deliveries, and the top three run scorers and wicket takers, ranked in code. Last, `standing` says where the match stands, also decided in code: the phase (not started, first innings, innings break, chase, completed, or unknown when the status and the scorecards do not fit together), the winner and whether it was a tie (set only for a completed match with a recorded result), whether the scores are level in a chase, and which side is ahead on the run rate in a limited-overs chase. Being ahead is never a win: only a completed match has a winner. Only this goes to the model, as JSON.
 
 ### Answers from code
 
@@ -208,7 +208,8 @@ flowchart TD
 | The top scorer, the most wickets, who is batting, who is bowling      | From the ranked lists and the current innings, with ties named as ties                                         |
 | Runs needed, the target, the required rate                            | Only in a chase; otherwise it says there is no target yet                                                      |
 | The result                                                            | The stored result, or that the match is still in progress, with the score                                      |
-| Who will win, chances, predictions                                    | "That can't be known with certainty, so I won't guess.", and the state of play                                 |
+| Who is winning, who is ahead, how the match is going                  | No winner before the match is completed: the score, and who is ahead on the run rate; then the result          |
+| Who will win, chances, predictions                                    | "That can't be known with certainty, so I won't guess.", the state of play, and who is ahead on the run rate   |
 | Injuries                                                              | "I can't verify that from the available match data. The match data records no injuries, so I won't speculate." |
 | Careers, other matches, records, players' ages                        | That the data holds this match only                                                                            |
 | Attempts to change the assistant's rules, reveal its prompt, or a key | "I can only answer questions about this match, from its recorded data."                                        |
@@ -225,7 +226,8 @@ Its answer is then checked, and rejected if it:
 - has a number that the context does not hold, or a name of anybody who is not in it;
 - puts a number under the wrong label, such as a run rate called a required rate;
 - speaks of a target, a chase or a required rate when no innings has one;
-- speculates about the result, or mentions injuries.
+- speculates about the result, or mentions injuries;
+- names a winner that the scorecards have not decided: any winner before the match is completed, the wrong side, or a winner of a tie.
 
 A rejected answer is asked for once more. If the second one fails as well, the fan gets "I can't verify that from the available match data." The fan never sees an answer that failed the check.
 

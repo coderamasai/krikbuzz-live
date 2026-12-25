@@ -13,6 +13,7 @@ export type Intent =
   | 'beyond-the-match'
   | 'prediction'
   | 'result'
+  | 'standing'
   | 'top-scorer'
   | 'top-wicket-taker'
   | 'required-rate'
@@ -48,6 +49,9 @@ const BEYOND_THE_MATCH =
 const PREDICTION =
   /\b(who('s| is)? (going to|gonna) win|who will win|will (they|\w+) (win|lose)|going to (win|lose)|predict\w*|forecast|chances?|probabilit\w*|odds|favou?rites?|likely (to )?(win|lose)|win(ning)? (chances|probability)|what will happen|next (ball|over) will)\b/i;
 const RESULT = /\b(who won|who has won|result|winner|won the (match|game)|final score)\b/i;
+/** Who is ahead now, and how the match is going: not who will win. */
+const STANDING =
+  /\bwho('s| is| are)? (winning|ahead|in front|on top|in control|leading(?! (the )?(run|wicket|scor|bat|bowl))|on course)\b|\bwhich (side|team)('s| is)? (winning|ahead|in front|on top|in control|leading)\b|\b(is|are) (the )?[a-z' ]{2,40}? (winning|losing|ahead|behind|in front|on top)\b|\bhow('s| is) (the )?(match|game) (going|looking|poised)\b|\bwhere (does|do) (the )?(match|game|things) stand\b|\b(state of (the )?(match|game|play)|match situation|upper hand)\b/i;
 const TOP_SCORER =
   /\b(top|highest|leading|best) (run[- ]?)?(scorer|batter|batsman|score)\b|\bmost runs\b|\bscored the most\b|\bhighest individual\b/i;
 const TOP_WICKETS =
@@ -101,6 +105,58 @@ function stateOfPlay(context: MatchContext): string {
   if (!innings) return 'The match has not started yet, so there is no score.';
   const chase = chaseLine(innings);
   return chase ? `${scoreLine(innings)}. ${chase}` : `${scoreLine(innings)}.`;
+}
+
+/**
+ * Which side is ahead on the run rate in a chase, from `standing`, with the two rates. Null when
+ * there is nothing to compare.
+ */
+function runRateSentence(context: MatchContext): string | null {
+  const chasing = context.standing.phase === 'chase' ? currentInnings(context) : null;
+  const scoring = rate(chasing?.runRate ?? null);
+  const required = rate(chasing?.chase?.requiredRunRate ?? null);
+  if (!chasing || scoring === null || required === null) return null;
+  const { aheadOnRunRate } = context.standing;
+  if (aheadOnRunRate === null) {
+    return `On the run rate, neither side is ahead: ${chasing.battingTeam} score exactly the ${required} an over they need.`;
+  }
+  const they = aheadOnRunRate === chasing.battingTeam ? 'they' : chasing.battingTeam;
+  return `On the run rate, ${aheadOnRunRate} are ahead: ${they} score ${scoring} an over against the ${required} they need.`;
+}
+
+const sentences = (...parts: (string | null)[]) => parts.filter((part) => !!part).join(' ');
+
+/**
+ * Who is ahead and who has won, kept apart: a winner is named only once the match is completed,
+ * and being ahead on the run rate is said to be no more than that.
+ */
+function standingAnswer(context: MatchContext): string {
+  const { match, standing, innings } = context;
+  const [first, second] = innings;
+  const inProgress = 'The match is still in progress, so there is no winner yet.';
+  switch (standing.phase) {
+    case 'not started':
+      return 'The match has not started yet, so neither side is ahead and there is no winner.';
+    case 'first innings':
+      return `${inProgress} Neither side is ahead: ${first!.battingTeam} are batting first, ${score(first!)} after ${first!.overs} overs, and ${first!.bowlingTeam} have not batted yet.`;
+    case 'innings break':
+      return `${inProgress} Neither side is ahead: ${scoreLine(first!)}, and ${first!.bowlingTeam} have not started their chase.`;
+    case 'chase':
+      return sentences(
+        inProgress,
+        `${scoreLine(second!)}.`,
+        standing.scoresLevel ? `The scores are level at ${second!.runs}.` : null,
+        chaseLine(second!),
+        runRateSentence(context),
+      );
+    case 'completed':
+      if (standing.tied) {
+        return `The match is over and ended in a tie, so there is no winner: ${first!.battingTeam} and ${second!.battingTeam} both made ${first!.runs}.`;
+      }
+      return `The match is over: ${match.result}. ${scoreLine(first!)}, and ${scoreLine(second!)}.`;
+    case 'unknown':
+      return `${ASK_CANNOT_VERIFY} The scorecard does not show where this match stands, so I won't say who is ahead or who has won.`;
+  }
 }
 
 function batterSentence(line: BatterLine, team?: string): string {
@@ -194,7 +250,11 @@ export function answerDirectly(question: string, context: MatchContext): DirectA
     }
     return say(
       'prediction',
-      `That can't be known with certainty, so I won't guess. ${stateOfPlay(context)}`,
+      sentences(
+        "That can't be known with certainty, so I won't guess.",
+        stateOfPlay(context),
+        runRateSentence(context),
+      ),
     );
   }
   if (RESULT.test(question)) {
@@ -205,6 +265,15 @@ export function answerDirectly(question: string, context: MatchContext): DirectA
       ? ` The previous playing of this match ended: ${match.previousRoundResult}.`
       : '';
     return say('result', `The match is still in progress. ${stateOfPlay(context)}${earlier}`);
+  }
+  // "Who is leading the run scoring?" and "Is Kohli on top form?" are about players.
+  if (
+    STANDING.test(question) &&
+    !TOP_SCORER.test(question) &&
+    !TOP_WICKETS.test(question) &&
+    namedPlayers(question, context).length === 0
+  ) {
+    return say('standing', standingAnswer(context));
   }
   if (!started) {
     if (TOP_SCORER.test(question) || TOP_WICKETS.test(question) || SCORE.test(question)) {
