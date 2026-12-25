@@ -10,5 +10,7 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  // The service worker runs where there is no DOM: see tsconfig.sw.json.
+  "exclude": ["src/sw/sw.ts"]
 }

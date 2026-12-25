@@ -8,7 +8,7 @@ import { HeroBackdrop } from '../../components/HeroBackdrop';
 import { color, layout } from '../../theme/tokens';
 import { ConnectionStatus } from './ConnectionStatus';
 import { FORMAT_LABEL, formatStart } from './format';
-import { MatchLiveIndicator } from './LiveIndicator';
+import { LiveIndicator, MatchLiveIndicator } from './LiveIndicator';
 import { ScoreDisplay } from './ScoreDisplay';
 import { TeamIdentity } from './TeamIdentity';
 import type { MatchSummary } from './types';
@@ -24,9 +24,18 @@ interface MatchHeroProps {
   connection?: Connection | null;
   /** Shown in place of a match when there is none. */
   fallback?: ReactNode;
+  /** The scores are the last ones known and are not being updated, so nothing says live. */
+  isOutdated?: boolean;
 }
 
-export function MatchHero({ title, match, to, connection, fallback }: MatchHeroProps) {
+export function MatchHero({
+  title,
+  match,
+  to,
+  connection,
+  fallback,
+  isOutdated = false,
+}: MatchHeroProps) {
   return (
     <Box
       sx={{
@@ -51,7 +60,13 @@ export function MatchHero({ title, match, to, connection, fallback }: MatchHeroP
         }}
       >
         {match ? (
-          <FeaturedMatch title={title} match={match} to={to} connection={connection} />
+          <FeaturedMatch
+            title={title}
+            match={match}
+            to={to}
+            connection={connection}
+            isOutdated={isOutdated}
+          />
         ) : (
           fallback
         )}
@@ -65,6 +80,7 @@ function FeaturedMatch({
   match,
   to,
   connection,
+  isOutdated,
 }: Omit<MatchHeroProps, 'match' | 'fallback'> & { match: MatchSummary }) {
   const start = match.startsAt === null ? null : formatStart(match.startsAt);
 
@@ -84,7 +100,12 @@ function FeaturedMatch({
           mb: { xs: 3, md: 4 },
         }}
       >
-        {match.status === 'live' && <MatchLiveIndicator match={match} />}
+        {match.status === 'live' &&
+          (isOutdated ? (
+            <LiveIndicator isLive={false} label="Not updating" />
+          ) : (
+            <MatchLiveIndicator match={match} />
+          ))}
         <Typography variant="body2">
           {match.competition}, {FORMAT_LABEL[match.format]}, {match.venue}
         </Typography>

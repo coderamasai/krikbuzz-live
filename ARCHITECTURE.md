@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the system as it is now, with M1–M7, G1 (Redis scaling across several API processes), G2 (AI innings summaries) and the persistent application shell, and the reasons behind its main decisions. It describes what is built. Where it recommends something that is not built, it says so, as in [Scaling limits and trade-offs](#scaling-limits-and-trade-offs).
+This document describes the system as it is now, with M1–M7, G1 (Redis scaling across several API processes), G2 (AI innings summaries), the persistent application shell, wicket alerts and the installable app with an offline scorecard, and the reasons behind its main decisions. It describes what is built. Where it recommends something that is not built, it says so, as in [Scaling limits and trade-offs](#scaling-limits-and-trade-offs).
 
 ## Overview
 
@@ -21,6 +21,7 @@ flowchart LR
     Commentary["Commentary worker"]
     Summaries["Innings summary worker"]
     Ask["Ask the Match"]
+    Alerts["Wicket alert worker"]
   end
   API --> Scoring
   Simulator --> Scoring
@@ -37,6 +38,9 @@ flowchart LR
   Summaries -->|"HTTPS, groq-sdk"| GroqLM
   Summaries -->|"jobs and summaries"| DB
   Summaries -.->|"match has changed"| Live
+  Alerts -->|"alerts and subscriptions"| DB
+  Alerts -->|"Web Push, VAPID"| Push["Browser push services"]
+  Push -.->|"notification"| Browser
   Chat -->|TypeORM| DB
   Chat -.->|"match has changed"| Live
   Scoring -->|"locks and scores"| Predictions
@@ -80,6 +84,7 @@ Route paths and response schemas live in `packages/shared` as [Zod](https://zod.
 | `ai/`              | The language model interface, its Groq adapter, and the checks of names and numbers against data |
 | `commentary/`      | AI commentary: the facts of a ball, the jobs, the worker, the checker and the commentary API     |
 | `ask/`             | Ask the Match: the verified match context, answers from code, the prompt and the answer check    |
+| `push/`            | Wicket alerts: subscriptions, the alert of each wicket, the worker and the Web Push sender       |
 | `live/`            | Live updates over WebSockets: connections, replay, and the optional link to Redis                |
 | `common/`          | Request validation and error handling                                                            |
 | `cli/`             | Command-line tools                                                                               |
@@ -679,6 +684,20 @@ sequenceDiagram
 
 **Questions by voice stay in the browser.** [`useSpeechInput`](frontend/src/features/ask/useSpeechInput.ts) uses the browser's own speech recognition (`SpeechRecognition`, or `webkitSpeechRecognition` in Chrome and Edge) for one question at a time, and puts the text in the field for the fan to check and send. The API, its contract and its limits are unchanged: a spoken question is sent like a typed one. There is no new dependency and no audio reaches the application, though the browser may send it to its maker's speech service. Without speech recognition there is no microphone button.
 
+## Wicket alerts
+
+A fan can ask for a push notification on a browser whenever a wicket falls in a match. [docs/push-and-offline.md](docs/push-and-offline.md) has the sequence, the set-up and the limitations; the [README](README.md#wicket-alerts) has the API.
+
+**An outbox, like the AI jobs.** When a ball takes a wicket and somebody follows the match, `MatchScorer` inserts a row into `wicket_alerts` in the ball's transaction. The row's key is the ball, `(match_id, ball_sequence)`, so a wicket can never have two alerts. The insert runs in a savepoint, so a missing table or any other failure there is rolled back and logged, and the ball is stored and sent as always. The ball's transaction does no more than this one insert, however many browsers follow the match.
+
+**Sent after the ball, until it has arrived.** `WicketAlertWorker` wakes when a match changes, and polls every 2 seconds for the work of other processes. It hands an alert out as one row in `wicket_alert_deliveries` for each browser, because browsers succeed and fail independently and only a state for each of them can say, after a crash, who has the alert. A delivery is claimed with `FOR UPDATE SKIP LOCKED` and a lease of 60 seconds, sent with no transaction open, at most 8 at a time, and is `sent` only when the push service has taken it. Failures that may pass are tried again with growing pauses, up to 16 attempts within the hour in which a wicket is news. A process that dies loses its leases, and the next one takes over. Subscriptions that the push service answers with 404 or 410 are deleted.
+
+**At least once, on purpose.** Sending to a push service and storing its answer cannot be one transaction, so a crash between the two leaves a choice: perhaps lose the alert, or perhaps send it twice. It is sent again, under the same notification ID, so that the second copy replaces the first in the push service (`Topic`) and on the screen (the tag). Conditions on the attempt number keep a late answer of an old attempt from disturbing a newer one.
+
+**The sender is behind an interface** (`PushSender`), which says whether a failure may pass. `WebPushSender` uses `web-push`: messages are encrypted for the browser (RFC 8291) and signed with a short-lived token made with the server's VAPID key. Without VAPID settings, an `UnconfiguredPushSender` takes its place: the push endpoints answer 503, alerts are marked skipped, and nothing else changes. The integration tests use a sender that records what it is asked to send.
+
+**Trust.** Only addresses of known push services are accepted, so a fan cannot make the server send requests to a host of their choice. Addresses are never logged or returned, because whoever holds one can send that browser messages. A message contains public facts of the match only.
+
 ## Database
 
 - **Migrations are the only way the schema changes.** TypeORM's `synchronize` is off in every environment, and migrations are a separate deployment step, so several API instances never race to alter the schema.
@@ -686,21 +705,23 @@ sequenceDiagram
 - **Migrations are registered explicitly** in `database/migrations/index.ts`. A unit test fails if a file is missing from the list or out of order.
 - **Entities and migrations are compared in the tests.** An integration test fails if TypeORM finds any difference between the entity classes and the migrated schema.
 - **Constraints repeat the important rules**, so they also hold for scripts and manual changes. Email uniqueness relies on the database, because two simultaneous signups could both pass a lookup.
-- **Tables arrive with the features that need them.** Accounts, matches, predictions, the chat, AI commentary and AI innings summaries exist. [docs/data-model.md](docs/data-model.md) describes them.
+- **Tables arrive with the features that need them.** Accounts, matches, predictions, the chat, AI commentary, AI innings summaries and wicket alerts exist. [docs/data-model.md](docs/data-model.md) describes them.
 - **The demo match is part of the migrations**, so every installation has it. It arrives stopped and without any balls.
 
 ## Frontend
 
-| Path          | Responsibility                                      |
-| ------------- | --------------------------------------------------- |
-| `app/`        | Store, routes and providers                         |
-| `theme/`      | Design tokens and the Material UI theme             |
-| `layout/`     | Application shell and navigation                    |
-| `pages/`      | One component per route                             |
-| `features/`   | State and components grouped by feature             |
-| `components/` | Presentational components with no feature knowledge |
-| `api/`        | The Axios instance                                  |
-| `preview/`    | Screens with fictional data, in development only    |
+| Path          | Responsibility                                                      |
+| ------------- | ------------------------------------------------------------------- |
+| `app/`        | Store, routes and providers                                         |
+| `theme/`      | Design tokens and the Material UI theme                             |
+| `layout/`     | Application shell and navigation                                    |
+| `pages/`      | One component per route                                             |
+| `features/`   | State and components grouped by feature                             |
+| `components/` | Presentational components with no feature knowledge                 |
+| `api/`        | The Axios instance                                                  |
+| `sw/`         | The service worker: the app shell offline, and wicket notifications |
+| `pwa/`        | Registering the service worker, and offering a new version          |
+| `preview/`    | Screens with fictional data, in development only                    |
 
 **State has two homes.** Data from the server belongs to TanStack Query, which handles caching, retries and refetching. State that exists only in the client, such as whether the mobile navigation is open, belongs to Redux Toolkit. Server data is not copied into Redux.
 
@@ -766,6 +787,16 @@ A finished match is followed live only while its chat is open, so that new messa
 
 **Match filters live in the address**, so a filtered list can be shared, reloaded and linked to.
 
+**A service worker, in production builds only.** [`service-worker-plugin.ts`](frontend/service-worker-plugin.ts) compiles `src/sw/sw.ts` after each build, with the list of the build's files and a version made from their contents.
+
+- It serves the build's files from the cache of that build and pages from the network, or the cached `index.html` when there is none. It never handles `/api`, `/ws`, other origins or anything but `GET`, so no response of the API is ever cached.
+- A new version takes over at once and deletes the caches of the old one, and the page offers **Reload**. `frontend/vercel.json` serves `/sw.js` and the manifest with `Cache-Control: no-cache`, so a new version is found at once.
+- For a wicket alert, it checks the message by the same rules as the shared contract, written out by hand so that the worker stays about 3 KB, shows it with a tag for its ball, so that a repeated delivery replaces it, and opens the match when it is clicked, on this site only.
+
+**The last score works offline.** `useOfflineScorecardKeeper` watches the query cache and saves each match the page receives, reduced field by field to its public facts, in `localStorage` (`features/offline`). Pages show that copy only when the API cannot be reached and they have no score of their own; it is never written into the query cache, so it can never replace a newer score. Offline, scores in memory are marked "Not updating". When the network returns, the queries and the live connection fetch the current score.
+
+**Wicket alerts are turned on in the notifications panel** (`features/push`). Permission is asked for only after the fan turns the switch on. The page gets the server's public key from the API, so no key is part of the build, subscribes the browser and gives the subscription to the API.
+
 ## Scaling limits and trade-offs
 
 Each part below separates what the code does now (**Built**) from changes that would help at a larger scale but are not part of the code (**Recommended, not built**).
@@ -803,6 +834,14 @@ Each part below separates what the code does now (**Built**) from changes that w
 **Per process.** The login and signup limits are counted in memory, so each process allows that many attempts. The moderation cache is per process. The chat and Ask limits are in PostgreSQL and shared. Each process has its own PostgreSQL connection pool, whose size is not set in code, so the database's connection limit bounds how many processes can run.
 
 **Recommended, not built.** Run `npm run test:load -- --url <public address>` against the deployment with more clients, move the login limits to PostgreSQL or Redis before running many processes, and size the connection pools against PostgreSQL's limit.
+
+### Push notifications
+
+**Built.** Each process sends up to 8 messages at a time, and a slow push service never holds up a ball. It can hold up other alerts, because it may take all 8 places for up to 20 seconds. A wicket goes to at most 5 browsers of each fan for a match, and each fan can change their subscriptions 10 times a minute.
+
+**Limits.** Nothing measures how many subscribers one process can reach in a useful time, and a match with many thousands of them would need more messages at a time. A delivery is one row, written once when it is handed out and at least twice more, so the load on the database grows with subscribers times wickets.
+
+**Recommended, not built.** Watch the counts in `wicket_alerts` and the log lines about push services, and delete old rows of that table together with the balls of old rounds. Finished deliveries are already deleted after a day.
 
 ### One simulated match, and operations
 

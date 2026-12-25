@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import webpush from 'web-push';
 import { validateDatabaseEnv, validateEnv } from './env.js';
 
 const DATABASE_URL = 'postgresql://user:s3cret@localhost:5432/krikbuzz_live';
@@ -123,6 +124,63 @@ describe('validateEnv', () => {
 
     expect(validate).toThrow('REDIS_URL');
     expect(validate).not.toThrow(/s3cret|cache\.internal|6380/);
+  });
+
+  describe('VAPID settings for wicket alerts', () => {
+    // A new key pair for each run: no key is ever written down.
+    const keys = webpush.generateVAPIDKeys();
+    const vapid = {
+      VAPID_PUBLIC_KEY: keys.publicKey,
+      VAPID_PRIVATE_KEY: keys.privateKey,
+      VAPID_SUBJECT: 'mailto:alerts@example.com',
+    };
+
+    it('may be left out, and then push notifications are off', () => {
+      const env = validateEnv(required);
+
+      expect(env.VAPID_PUBLIC_KEY).toBeUndefined();
+      expect(env.VAPID_PRIVATE_KEY).toBeUndefined();
+      expect(env.VAPID_SUBJECT).toBeUndefined();
+    });
+
+    it('treats empty values as unset', () => {
+      const env = validateEnv({
+        ...required,
+        VAPID_PUBLIC_KEY: '',
+        VAPID_PRIVATE_KEY: '',
+        VAPID_SUBJECT: '',
+      });
+
+      expect(env.VAPID_PUBLIC_KEY).toBeUndefined();
+    });
+
+    it('accepts a key pair with a mailto: or https subject', () => {
+      expect(validateEnv({ ...required, ...vapid })).toMatchObject(vapid);
+      const https = { ...vapid, VAPID_SUBJECT: 'https://krikbuzz.example' };
+      expect(validateEnv({ ...required, ...https })).toMatchObject(https);
+    });
+
+    it.each(['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'] as const)(
+      'refuses to start with %s missing when the others are set',
+      (name) => {
+        const settings: Record<string, string> = { ...required, ...vapid };
+        delete settings[name];
+
+        expect(() => validateEnv(settings)).toThrow(name);
+      },
+    );
+
+    it.each([
+      ['VAPID_PUBLIC_KEY', 'not-a-public-key'],
+      ['VAPID_PRIVATE_KEY', 's3cret-but-not-a-key'],
+      ['VAPID_SUBJECT', 'alerts@example.com'],
+      ['VAPID_SUBJECT', 'http://krikbuzz.example'],
+    ])('rejects %s=%s, without repeating the value', (name, value) => {
+      const validate = () => validateEnv({ ...required, ...vapid, [name]: value });
+
+      expect(validate).toThrow(name);
+      expect(validate).not.toThrow(/s3cret/);
+    });
   });
 
   it('lets database tools run without the application secrets', () => {

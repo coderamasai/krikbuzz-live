@@ -1,7 +1,7 @@
 import type { DataSource } from 'typeorm';
 
 /** Tables that hold one array of attempt times for each user. Never anything a client chose. */
-export type SlidingWindowTable = 'chat_rate_limits' | 'ask_rate_limits';
+export type SlidingWindowTable = 'chat_rate_limits' | 'ask_rate_limits' | 'push_rate_limits';
 
 /**
  * At most `limit` attempts for each user in any window of `seconds`, for all server processes

@@ -6,6 +6,7 @@ export * from './health.js';
 export * from './live.js';
 export * from './matches.js';
 export * from './predictions.js';
+export * from './push.js';
 export * from './routes.js';
 export * from './summaries.js';
 export * from './users.js';

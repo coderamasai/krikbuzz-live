@@ -12,8 +12,10 @@ import {
 } from '../../src/ai/language-model.js';
 import { configureApp } from '../../src/configure-app.js';
 import { ContentModerator } from '../../src/moderation/content-moderator.js';
+import { PushSender } from '../../src/push/push-sender.js';
 import { FakeLanguageModel } from './fake-language-model.js';
 import { FakeModerator } from './fake-moderator.js';
+import { FakePushSender } from './fake-push-sender.js';
 import { getTestDatabaseUrl } from './test-database.js';
 
 export type TestApp = NestExpressApplication<Server>;
@@ -33,6 +35,11 @@ export interface TestAppOptions {
   askModel?: LanguageModel;
   /** Writes the highlights of innings that end. A new fake by default, too. */
   summaryModel?: LanguageModel;
+  /**
+   * Sends wicket alerts. A new {@link FakePushSender} by default: tests never call a real push
+   * service. Null keeps the one that the VAPID settings of the environment choose.
+   */
+  pushSender?: PushSender | null;
 }
 
 /** Puts the demo match back to the moment before its first ball, without predictions. */
@@ -48,6 +55,9 @@ export async function resetDemoMatch(dataSource: DataSource): Promise<void> {
   await dataSource.query('TRUNCATE chat_messages, chat_counters, chat_rate_limits');
   await dataSource.query('TRUNCATE ball_commentaries, commentary_counters, ask_rate_limits');
   await dataSource.query('TRUNCATE innings_summaries, summary_counters');
+  await dataSource.query(
+    'TRUNCATE wicket_alert_deliveries, wicket_alerts, push_subscriptions, push_rate_limits',
+  );
   await dataSource.query('DELETE FROM innings');
   await dataSource.query(
     `UPDATE matches SET status = 'scheduled', starts_at = NULL, round = 1, last_sequence = 0`,
@@ -63,7 +73,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   // AppModule validates the environment when it is imported.
   const { AppModule } = await import('../../src/app.module.js');
 
-  const testingModule = await Test.createTestingModule({ imports: [AppModule] })
+  let builder = Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(ContentModerator)
     .useValue(options.moderator ?? new FakeModerator())
     .overrideProvider(COMMENTARY_MODEL)
@@ -71,8 +81,13 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     .overrideProvider(ASK_MODEL)
     .useValue(options.askModel ?? new FakeLanguageModel())
     .overrideProvider(SUMMARY_MODEL)
-    .useValue(options.summaryModel ?? new FakeLanguageModel())
-    .compile();
+    .useValue(options.summaryModel ?? new FakeLanguageModel());
+  if (options.pushSender !== null) {
+    builder = builder
+      .overrideProvider(PushSender)
+      .useValue(options.pushSender ?? new FakePushSender());
+  }
+  const testingModule = await builder.compile();
   // Before the application starts, because the simulator looks for its tables right away.
   if (!options.keepData) {
     const dataSource = testingModule.get(DataSource);

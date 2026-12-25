@@ -337,7 +337,7 @@ With PostgreSQL running and `backend\.env` saved, from the project folder:
 npm run migration:run
 ```
 
-This builds the shared package and the API, then applies the 8 migrations in order, from `InitialDatabaseSetup` to `AddInningsSummaries`. They create every table and add the demo match, `demo`, with its two teams. Each one prints a line that it has been executed successfully.
+This builds the shared package and the API, then applies the 10 migrations in order, from `InitialDatabaseSetup` to `AddWicketAlertDeliveries`. They create every table and add the demo match, `demo`, with its two teams. Each one prints a line that it has been executed successfully.
 
 Check the result:
 
@@ -345,7 +345,7 @@ Check the result:
 npm run migration:show
 ```
 
-All 8 migrations should be marked `[X]`. Running `npm run migration:run` again is safe: it applies only those still missing.
+All 10 migrations should be marked `[X]`. Running `npm run migration:run` again is safe: it applies only those still missing.
 
 Migrations need only `DATABASE_URL`; `JWT_SECRET` is not used for them.
 
@@ -366,7 +366,7 @@ Wait until it prints:
 API listening on http://localhost:4000/api
 ```
 
-Without a Groq key it also prints warnings such as `GROQ_API_KEY is not set, so every chat message is refused (503).` and `GROQ_API_KEY is not set, so … gets no AI text.` They are expected.
+Without a Groq key it also prints warnings such as `GROQ_API_KEY is not set, so every chat message is refused (503).` and `GROQ_API_KEY is not set, so … gets no AI text.` Without the optional VAPID keys it prints `Push notifications are off: …`; [docs/push-and-offline.md](docs/push-and-offline.md#vapid-keys) says how to make them. All of these are expected.
 
 **Window 2: the web app.** Once the API is up:
 

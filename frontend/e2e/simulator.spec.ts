@@ -236,7 +236,11 @@ test('pages hand the live connection on while the match goes on, and no ball goe
   page.on('load', () => (loads += 1));
   /** Waits for the next ball to come over the one connection that is open. */
   const nextBallOver = async (count: number) => {
-    await expect.poll(() => connections.filter(({ isOpen }) => isOpen).length).toBe(1);
+    // Both at once: while a page hands over, the old connection may still count as open and the
+    // new one may not exist yet, and no ball will come over the old one.
+    await expect
+      .poll(() => [connections.length, connections.filter(({ isOpen }) => isOpen).length])
+      .toEqual([count, 1]);
     const open = connections.find(({ isOpen }) => isOpen)!;
     const { lastSequence } = await readMatch(request);
     await expect

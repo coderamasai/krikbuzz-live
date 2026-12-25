@@ -10,6 +10,7 @@ import { routes } from './app/routes';
 import { createStore } from './app/store';
 import { selectToken } from './features/session/sessionSlice';
 import { loadToken, saveToken } from './features/session/tokenStorage';
+import { registerServiceWorker } from './pwa/registerServiceWorker';
 
 async function createRouter() {
   // The designs with fictional matches. Vite leaves this out of production builds.
@@ -31,6 +32,11 @@ store.subscribe(() => {
   savedToken = token;
   saveToken(token);
 });
+
+// Offline use and wicket alerts, in production builds. Development has no service worker.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  registerServiceWorker(navigator.serviceWorker);
+}
 
 const router = await createRouter();
 

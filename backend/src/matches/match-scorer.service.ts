@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { BallCommentary } from '../commentary/ball-commentary.entity.js';
 import { settlePredictions } from '../predictions/settle-predictions.js';
+import { enqueueWicketAlert } from '../push/wicket-alerts.js';
 import type { Delivery } from '../scoring/delivery.js';
 import {
   applyDelivery,
@@ -99,8 +100,9 @@ export class MatchScorer {
 
   /**
    * Scores one delivery and writes the ball, the innings totals, the sequence number,
-   * what the ball means for the predictions, the job for its AI commentary and, if the ball
-   * ends the innings, the job for the AI summary of the innings together.
+   * what the ball means for the predictions, the job for its AI commentary, the alert of a
+   * wicket and, if the ball ends the innings, the job for the AI summary of the innings
+   * together.
    * Nothing is visible to readers until the transaction commits.
    * @throws {ScoringError} if the rules do not allow the delivery; nothing is written
    */
@@ -162,6 +164,12 @@ export class MatchScorer {
       ballSequence: sequence,
       inningsNumber: innings.number,
     });
+
+    // And for a wicket, its push notification, if anybody follows the match. In a savepoint:
+    // if storing the alert fails, the ball is stored all the same.
+    if (delivery.wicket) {
+      await enqueueWicketAlert(manager, { matchId: match.id, sequence });
+    }
 
     // The same for the summary of an innings, which exists only once the innings has ended.
     // The scoring engine accepts no ball after the end, so an innings ends only once.

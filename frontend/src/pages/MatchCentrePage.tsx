@@ -18,6 +18,10 @@ import { MatchHero } from '../features/matches/MatchHero';
 import { MATCH_FORMATS, type MatchFormat, type MatchSummary } from '../features/matches/types';
 import type { Connection } from '../features/matches/useLiveFeeds';
 import { useMatches } from '../features/matches/useMatches';
+import type { OfflineScorecard as SavedCard } from '../features/offline/offlineScorecards';
+import { OfflineScorecard } from '../features/offline/OfflineScorecard';
+import { useOfflineScorecard } from '../features/offline/useOfflineScorecard';
+import { useOnlineStatus } from '../features/offline/useOnlineStatus';
 import { color, motion, radius } from '../theme/tokens';
 
 export interface MatchCentreData {
@@ -28,7 +32,17 @@ export interface MatchCentreData {
 
 export function MatchCentrePage() {
   const query = useMatches();
-  return <MatchCentreView state={toLoadable(query, toMatchCentre)} connection={query.connection} />;
+  const isOnline = useOnlineStatus();
+  const savedCard = useOfflineScorecard();
+  const state = toLoadable(query, toMatchCentre);
+  return (
+    <MatchCentreView
+      // Offline, the matches in memory are the last ones known: they are not live.
+      state={state.status === 'ready' && !isOnline ? { ...state, isOutdated: true } : state}
+      connection={query.connection}
+      offline={{ isOnline, savedCard }}
+    />
+  );
 }
 
 function toMatchCentre(matches: MatchSummary[]): MatchCentreData {
@@ -46,11 +60,19 @@ function toMatchCentre(matches: MatchSummary[]): MatchCentreData {
 interface MatchCentreViewProps {
   state: Loadable<MatchCentreData>;
   connection?: Connection | null;
+  /**
+   * Whether the browser is online, and the score that this device saved last. Offline, or when
+   * the matches cannot be loaded, the saved score is shown, marked as such.
+   */
+  offline?: { isOnline: boolean; savedCard: SavedCard | null };
 }
 
-export function MatchCentreView({ state, connection }: MatchCentreViewProps) {
+export function MatchCentreView({ state, connection, offline }: MatchCentreViewProps) {
   const data = state.status === 'ready' ? state.data : null;
   const featured = data?.featured ?? null;
+  const isOffline = offline?.isOnline === false;
+  const savedCard =
+    state.status !== 'ready' && (isOffline || state.status === 'error') ? offline?.savedCard : null;
 
   return (
     <>
@@ -60,11 +82,13 @@ export function MatchCentreView({ state, connection }: MatchCentreViewProps) {
         match={featured}
         connection={connection}
         to={featured ? `/matches/${featured.id}` : undefined}
-        fallback={state.status === 'loading' ? <LoadingHero /> : <Introduction />}
+        isOutdated={state.status === 'ready' && state.isOutdated}
+        fallback={state.status === 'loading' && !isOffline ? <LoadingHero /> : <Introduction />}
       />
       <PageContainer>
         <Box sx={{ display: 'grid', gap: { xs: 6, md: 9 }, pt: { xs: 5, md: 7 } }}>
           {state.status === 'ready' && state.isOutdated && <OutdatedNotice />}
+          {savedCard && <OfflineScorecard card={savedCard} />}
           {state.status === 'error' && (
             <ErrorState
               title="Matches couldn’t be loaded"

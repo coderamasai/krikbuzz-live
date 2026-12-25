@@ -1,9 +1,9 @@
 /**
- * The API as the browser tests run it: the production build in dist, with Groq replaced. A
- * moderator that decides by marker words, and language models that answer from the data they
- * are sent, take its place, so that the tests never call a paid service and know what each
- * request will meet. `npm start` runs dist/main.js, which always uses the real provider; this
- * file is never deployed.
+ * The API as the browser tests run it: the production build in dist, with Groq and Web Push
+ * replaced. A moderator that decides by marker words, language models that answer from the
+ * data they are sent, and a push sender that sends nothing take their place, so that the tests
+ * never call an outside service and know what each request will meet. `npm start` runs
+ * dist/main.js, which always uses the real providers; this file is never deployed.
  *
  * Run `npm run build` first. Settings come from the environment, as for dist/main.js.
  */
@@ -26,6 +26,8 @@ import {
   ContentModerator,
   ModerationUnavailableError,
 } from '../../dist/moderation/content-moderator.js';
+import { PushSender } from '../../dist/push/push-sender.js';
+import webpush from 'web-push';
 
 /** A message with this word is turned down, as an abusive one would be. */
 const BLOCKED_WORD = 'BLOCKME';
@@ -130,6 +132,35 @@ class ScriptedLanguageModel extends LanguageModel {
   }
 }
 
+/**
+ * Takes the place of Web Push: browsers in tests subscribe through a stand-in, so there is no
+ * push service to reach. It has a public key of its own, made at start and never written down,
+ * and takes every message without sending it anywhere. Only test/load/push-crash-test.ts plays
+ * the push service itself: it gives its address in TEST_PUSH_SERVICE_URL, and answers there.
+ */
+class DiscardingPushSender extends PushSender {
+  publicKey = webpush.generateVAPIDKeys().publicKey;
+  logger = new Logger('WicketAlerts');
+
+  async send(target, payload, notificationId) {
+    const service = process.env.TEST_PUSH_SERVICE_URL;
+    if (service) {
+      const response = await fetch(service, {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: target.endpoint, payload, notificationId }),
+      });
+      return response.ok
+        ? { status: 'delivered' }
+        : { status: 'failed', reason: `HTTP ${response.status}` };
+    }
+    const { matchId, sequence } = JSON.parse(payload);
+    this.logger.log(
+      `Wicket alert for ${matchId}, ball ${sequence}: kept, not sent (browser tests)`,
+    );
+    return { status: 'delivered' };
+  }
+}
+
 const testingModule = await Test.createTestingModule({ imports: [AppModule] })
   // Logs as dist/main.js does. The logger of @nestjs/testing would keep only errors, and the
   // multi-instance test reads more than that, such as `Works again` when Redis is back.
@@ -142,6 +173,8 @@ const testingModule = await Test.createTestingModule({ imports: [AppModule] })
   .useValue(new ScriptedLanguageModel())
   .overrideProvider(SUMMARY_MODEL)
   .useValue(new ScriptedLanguageModel())
+  .overrideProvider(PushSender)
+  .useValue(new DiscardingPushSender())
   .compile();
 const app = testingModule.createNestApplication();
 const config = app.get(ConfigService);
@@ -155,6 +188,6 @@ await app.listen(port);
 
 new Logger('Bootstrap').warn(
   `Test API listening on http://localhost:${port}/${API_PREFIX}. Chat messages are checked by ` +
-    `marker words, and AI commentary, answers and summaries are scripted, not from Groq: for ` +
-    `browser tests only.`,
+    `marker words, AI commentary, answers and summaries are scripted, not from Groq, and ` +
+    `wicket alerts are not sent: for browser tests only.`,
 );

@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
+import { serviceWorker } from './service-worker-plugin.ts';
 
 export default defineConfig(({ mode }) => {
   const { API_PROXY_TARGET = 'http://localhost:4000' } = loadEnv(mode, import.meta.dirname, 'API_');
@@ -11,7 +12,8 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
-    plugins: [react()],
+    // The service worker is built after the app, with the list of its files.
+    plugins: [react(), serviceWorker()],
     server: { port: 5173, strictPort: true, proxy },
     build: {
       rolldownOptions: {

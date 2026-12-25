@@ -6,7 +6,14 @@
     "tsBuildInfoFile": "node_modules/.cache/tsc/node.tsbuildinfo",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "playwright.summary.config.ts", "e2e"]
+  "include": [
+    "vite.config.ts",
+    "service-worker-plugin.ts",
+    "playwright.config.ts",
+    "playwright.summary.config.ts",
+    "e2e"
+  ]
 }

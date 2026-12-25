@@ -73,6 +73,8 @@ describe('migrations on PostgreSQL', () => {
       'prediction_events',
       'prediction_status',
       'predictions',
+      'push_rate_limits',
+      'push_subscriptions',
       'runs_bucket',
       'set_updated_at',
       'simulation_state',
@@ -81,6 +83,10 @@ describe('migrations on PostgreSQL', () => {
       'user_role',
       'user_status',
       'users',
+      'wicket_alert_deliveries',
+      'wicket_alert_status',
+      'wicket_alerts',
+      'wicket_delivery_status',
       'wicket_kind',
     ]);
   });
@@ -114,6 +120,67 @@ describe('migrations on PostgreSQL', () => {
       await queryRunner.rollbackTransaction();
       await queryRunner.release();
     }
+  });
+
+  it('keeps the wicket alerts of an earlier version, and sends those that were cut short', async () => {
+    const statuses = () =>
+      dataSource.query<{ status: string; claimed: boolean }[]>(
+        `SELECT status, claimed_at IS NOT NULL AS claimed FROM wicket_alerts ORDER BY ball_sequence`,
+      );
+    await dataSource.query(`
+      WITH side AS (
+        SELECT home_team_id AS team_id,
+               (array_agg(players.id ORDER BY batting_position)) AS ids
+        FROM matches JOIN players ON players.team_id = matches.home_team_id
+        WHERE matches.id = 'demo' GROUP BY home_team_id
+      ), started AS (
+        INSERT INTO innings (match_id, round, number, batting_team_id)
+        SELECT 'demo', 1, 1, team_id FROM side RETURNING id
+      )
+      INSERT INTO balls (match_id, sequence, innings_id, over_number, ball_in_over,
+                         striker_id, non_striker_id, bowler_id, wicket, dismissed_player_id)
+      SELECT 'demo', ball, started.id, 0, ball, ids[1], ids[2], ids[3], 'bowled', ids[1]
+      FROM side, started, generate_series(1, 5) ball`);
+
+    // Back to the AddWicketAlerts migration, with an alert in each of its states.
+    await dataSource.undoLastMigration();
+    await dataSource.query(`
+      INSERT INTO wicket_alerts (match_id, ball_sequence, status, claimed_at, finished_at) VALUES
+        ('demo', 1, 'pending', NULL, NULL),
+        ('demo', 2, 'sending', now(), NULL),
+        ('demo', 3, 'sent', now(), now()),
+        ('demo', 4, 'expired', now(), now()),
+        ('demo', 5, 'skipped', NULL, now())`);
+
+    await dataSource.runMigrations();
+    expect(await statuses()).toEqual([
+      { status: 'pending', claimed: false },
+      { status: 'pending', claimed: false },
+      { status: 'sent', claimed: true },
+      { status: 'expired', claimed: true },
+      { status: 'skipped', claimed: false },
+    ]);
+
+    // And back again, with the states that only the new version has.
+    await dataSource.query(
+      `UPDATE wicket_alerts SET status = 'failed', finished_at = now() WHERE ball_sequence = 1`,
+    );
+    await dataSource.query(
+      `UPDATE wicket_alerts SET status = 'sending', claimed_at = now(), message = '{}'
+       WHERE ball_sequence = 2`,
+    );
+    await dataSource.undoLastMigration();
+    expect((await statuses()).map(({ status }) => status)).toEqual([
+      'expired',
+      'sending',
+      'sent',
+      'expired',
+      'skipped',
+    ]);
+    // The schema is again the one that AddWicketAlerts makes, so it can be applied again.
+    await dataSource.runMigrations();
+    const { upQueries } = await dataSource.driver.createSchemaBuilder().log();
+    expect(upQueries).toEqual([]);
   });
 
   it('reverts cleanly', async () => {

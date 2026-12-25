@@ -13,6 +13,7 @@
     "test:integration": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../node_modules/jest/bin/jest.js --config jest.integration.config.js --runInBand",
     "test:redis": "node --experimental-vm-modules --disable-warning=ExperimentalWarning ../node_modules/jest/bin/jest.js --config jest.redis.config.js --runInBand",
     "test:multi-instance": "node --disable-warning=ExperimentalWarning test/load/multi-instance-test.ts",
+    "test:push-crash": "node --disable-warning=ExperimentalWarning test/load/push-crash-test.ts",
     "test:load": "node --disable-warning=ExperimentalWarning test/load/live-load-test.ts",
     "test:load:chat": "node --disable-warning=ExperimentalWarning test/load/chat-load-test.ts",
     "test:load:ai": "node --disable-warning=ExperimentalWarning test/load/ai-load-test.ts",
@@ -48,6 +49,7 @@
     "rxjs": "^7.8.2",
     "socket.io": "^4.8.4",
     "typeorm": "^1.1.4",
+    "web-push": "^3.6.7",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
@@ -57,6 +59,7 @@
     "@nestjs/testing": "^12.7.3",
     "@types/express": "^5.0.6",
     "@types/supertest": "^7.2.1",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "socket.io-client": "^4.8.4",
     "supertest": "^7.3.2"

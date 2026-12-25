@@ -11,6 +11,7 @@ import { HealthModule } from './health/health.module.js';
 import { LiveModule } from './live/live.module.js';
 import { MatchesModule } from './matches/matches.module.js';
 import { PredictionsModule } from './predictions/predictions.module.js';
+import { PushModule } from './push/push.module.js';
 import { SimulatorModule } from './simulator/simulator.module.js';
 import { SummariesModule } from './summaries/summaries.module.js';
 import { UsersModule } from './users/users.module.js';
@@ -28,6 +29,7 @@ import { UsersModule } from './users/users.module.js';
     CommentaryModule,
     AskModule,
     SummariesModule,
+    PushModule,
     SimulatorModule,
     LiveModule,
   ],

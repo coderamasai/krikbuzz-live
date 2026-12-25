@@ -9,6 +9,7 @@ export const API_ROUTES = {
   currentUser: 'auth/me',
   adminUsers: 'admin/users',
   matches: 'matches',
+  pushKey: 'push/key',
 } as const;
 
 /** Paths of one match, relative to {@link API_PREFIX}. */
@@ -24,5 +25,7 @@ export const matchSimulatePath = (matchId: string): string => `${matchPath(match
 export const matchChatPath = (matchId: string): string => `${matchPath(matchId)}/chat`;
 export const matchCommentaryPath = (matchId: string): string => `${matchPath(matchId)}/commentary`;
 export const matchAskPath = (matchId: string): string => `${matchPath(matchId)}/ask`;
+export const matchPushSubscriptionsPath = (matchId: string): string =>
+  `${matchPath(matchId)}/push-subscriptions`;
 export const inningsSummaryPath = (matchId: string, inningsId: string): string =>
   `${matchPath(matchId)}/innings/${encodeURIComponent(inningsId)}/summary`;

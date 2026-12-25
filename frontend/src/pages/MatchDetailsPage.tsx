@@ -3,7 +3,7 @@ import Button from '@mui/material/Button';
 import MuiLink from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
-import { ArrowLeft, CalendarClock } from 'lucide-react';
+import { ArrowLeft, CalendarClock, WifiOff } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { EmptyState } from '../components/EmptyState';
@@ -38,6 +38,10 @@ import type {
   MatchSummary,
 } from '../features/matches/types';
 import type { Connection } from '../features/matches/useLiveFeeds';
+import type { OfflineScorecard as SavedCard } from '../features/offline/offlineScorecards';
+import { OfflineScorecard } from '../features/offline/OfflineScorecard';
+import { useOfflineScorecard } from '../features/offline/useOfflineScorecard';
+import { useOnlineStatus } from '../features/offline/useOnlineStatus';
 import { InningsSummaries } from '../features/summaries/InningsSummaries';
 import { closedInnings, toSummaryCards } from '../features/summaries/summaryCards';
 import {
@@ -73,10 +77,15 @@ export function MatchDetailsPage() {
   const isWide = useMediaQuery((theme) => theme.breakpoints.up('lg'), { noSsr: true });
   const unread = useUnread(chat.chat.data, isChatOpen, chat.userId);
   const isDocked = isWide && isChatOpen;
+  const isOnline = useOnlineStatus();
+  const savedCard = useOfflineScorecard(matchId);
+  const state = toLoadable(query, (data) => data && data.detail);
 
   return (
     <MatchDetailsView
-      state={toLoadable(query, (data) => data && data.detail)}
+      // Offline, the scores in memory are the last ones known: they are not live.
+      state={state.status === 'ready' && !isOnline ? { ...state, isOutdated: true } : state}
+      offline={{ isOnline, savedCard }}
       // The scores of a match that is over do not change, even while its chat is followed.
       connection={query.data?.isFollowed ? query.connection : null}
       about={simulation && <SimulationPanel matchId={matchId} simulation={simulation} />}
@@ -136,6 +145,11 @@ interface MatchDetailsViewProps {
   aiLineOf?: (sequence: number) => AiLine | null;
   /** The AI summaries of the innings that are over, above the scorecard. */
   summaries?: ReactNode;
+  /**
+   * Whether the browser is online, and the score of this match that this device saved last.
+   * Offline, or when the match cannot be loaded, the saved score is shown, marked as such.
+   */
+  offline?: { isOnline: boolean; savedCard: SavedCard | null };
 }
 
 export function MatchDetailsView({
@@ -146,6 +160,7 @@ export function MatchDetailsView({
   isChatDocked = false,
   aiLineOf,
   summaries,
+  offline,
 }: MatchDetailsViewProps) {
   if (state.status === 'ready') {
     if (!state.data) return <NoMatch />;
@@ -168,6 +183,7 @@ export function MatchDetailsView({
             isChatDocked={isChatDocked}
             aiLineOf={aiLineOf}
             summaries={summaries}
+            isOutdated={state.isOutdated}
             notices={
               <>
                 {about}
@@ -185,20 +201,42 @@ export function MatchDetailsView({
     );
   }
 
+  // Offline, requests wait for the network: the saved score is shown meanwhile.
+  const showSaved = offline && (!offline.isOnline || state.status === 'error');
   return (
     <PageContainer>
       <title>Match | Krikbuzz Live</title>
       <PageHeader title="Match" />
-      {state.status === 'loading' ? (
-        <LoadingSkeleton variant="rows" label="the scorecard" count={6} />
-      ) : (
-        <ErrorState
-          title="This match couldn’t be loaded"
-          description="Check your connection and try again."
-          onRetry={state.onRetry}
-        />
-      )}
+      <Box sx={{ display: 'grid', gap: 3 }}>
+        {state.status === 'error' && (
+          <ErrorState
+            title="This match couldn’t be loaded"
+            description={
+              showSaved && offline.savedCard
+                ? 'Showing the last score this device saved. Check your connection and try again.'
+                : 'Check your connection and try again.'
+            }
+            onRetry={state.onRetry}
+          />
+        )}
+        {showSaved && offline.savedCard && <OfflineScorecard card={offline.savedCard} />}
+        {showSaved && !offline.savedCard && !offline.isOnline && <NoSavedScore />}
+        {state.status === 'loading' && !showSaved && (
+          <LoadingSkeleton variant="rows" label="the scorecard" count={6} />
+        )}
+      </Box>
     </PageContainer>
+  );
+}
+
+function NoSavedScore() {
+  return (
+    <EmptyState
+      variant="page"
+      icon={WifiOff}
+      title="No saved score for this match"
+      description="This device hasn’t saved a score for this match yet. It will load when you’re back online."
+    />
   );
 }
 
@@ -231,6 +269,7 @@ interface ScorecardProps extends Pick<
   detail: MatchDetail;
   notices: ReactNode;
   isChatDocked: boolean;
+  isOutdated?: boolean;
 }
 
 function Scorecard({
@@ -240,6 +279,7 @@ function Scorecard({
   isChatDocked,
   aiLineOf,
   summaries,
+  isOutdated,
 }: ScorecardProps) {
   const { summary, innings } = detail;
   const [home, away] = summary.sides;
@@ -248,7 +288,7 @@ function Scorecard({
   return (
     <>
       <title>{`${title} | Krikbuzz Live`}</title>
-      <MatchHero title={title} match={summary} connection={connection} />
+      <MatchHero title={title} match={summary} connection={connection} isOutdated={isOutdated} />
       <PageContainer>
         {notices}
         {innings ? (
