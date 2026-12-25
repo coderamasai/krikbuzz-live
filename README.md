@@ -4,18 +4,18 @@ A real-time cricket match centre, built as a TypeScript monorepo.
 
 ![The match centre, following the demo match](docs/screenshots/match-centre-desktop.jpg)
 
-**Status: M1–M7 complete, with G1 (Redis scaling across several API processes), G2 (AI innings summaries) and polished navigation.** The server plays a simulated T20 match ball by ball, stores every delivery in PostgreSQL and sends it to everybody who follows the match. The interface shows the score, the scorecard and the commentary. Fans predict how many runs the next over will bring, and a leaderboard ranks them as soon as it is complete. Fans also talk in the live chat of each match, where an AI model checks every message before anybody sees it. An AI model writes a line of commentary for every ball from the stored facts of that ball, without ever holding up the ball, and fans can ask the match questions that are answered from its recorded data. When an innings ends, an AI model writes three highlights of it from its stored scorecard, checked against it before anybody sees them. Several API processes can serve the match together, joined by Redis, and the application shell stays in place while pages change. The teams and players are invented, and the interface says so wherever the match is shown.
+**Status: M1–M7 complete, with G1 (Redis scaling across several API processes), G2 (AI innings summaries), polished navigation and, as a bonus, questions by voice in Ask the Match.** The server plays a simulated T20 match ball by ball, stores every delivery in PostgreSQL and sends it to everybody who follows the match. The interface shows the score, the scorecard and the commentary. Fans predict how many runs the next over will bring, and a leaderboard ranks them as soon as it is complete. Fans also talk in the live chat of each match, where an AI model checks every message before anybody sees it. An AI model writes a line of commentary for every ball from the stored facts of that ball, without ever holding up the ball, and fans can ask the match questions that are answered from its recorded data. When an innings ends, an AI model writes three highlights of it from its stored scorecard, checked against it before anybody sees them. Several API processes can serve the match together, joined by Redis, and the application shell stays in place while pages change. The teams and players are invented, and the interface says so wherever the match is shown.
 
 ## Trying the live demo
 
-> **Deployment URL: placeholder.** The application has not been deployed yet. `https://<deployment-host>` below stands for its address and will be replaced once the deployment is complete. Until then, run it locally as described in [Getting started](#getting-started) and use `http://localhost:5173` instead.
+> **Deployed.** The web client is at <https://krikbuzz-live-gamma-three.vercel.app> (Vercel) and the API at <https://krikbuzz-live-api-9xhr.onrender.com> (Render), with a database of its own. On 25 December 2026 the API answered `GET /api/health`, the demo match was being played, and a client received its balls live. The deployment may be older than the latest commit: [Test results](#test-results) says what was verified where. To run it yourself, see [Getting started](#getting-started).
 
-1. Open `https://<deployment-host>/matches/demo`. It shows the score, the scorecard, the latest overs, the commentary with an AI line under each delivery, and the AI summary of each innings that has ended. Following the match needs no account.
+1. Open <https://krikbuzz-live-gamma-three.vercel.app/matches/demo>. It shows the score, the scorecard, the latest overs, the commentary with an AI line under each delivery, and the AI summary of each innings that has ended. Following the match needs no account.
 2. To predict and chat, create a fan account of your own with **Create account** (`/signup`). Every new account is a fan account.
    - **Predictions** (`/predictions`): call how many runs one of the next two overs will bring. The call locks with the first ball of that over, and the leaderboard ranks fans as soon as the over is complete.
    - **Fan chat**: on the match page, choose **Fan chat**. An AI model checks every message before anybody sees it.
-   - **Ask the Match** (`/ask`): ask about the match, for example "Who is the top scorer?".
-3. Clients of your own can follow the same match at `wss://<deployment-host>/ws?matchId=demo&since=0`. [Live updates](#live-updates) describes the messages.
+   - **Ask the Match** (`/ask`): ask about the match, for example "Who is the top scorer?" or "Who is winning?", by typing or, in a browser with speech recognition, by voice.
+3. Clients of your own can follow the same match at `wss://krikbuzz-live-api-9xhr.onrender.com/ws?matchId=demo&since=0`, on the API's address. [Live updates](#live-updates) describes the messages.
 
 **The demo match is meant to run all the time.** The operator starts it once after deploying. From then on the server bowls a ball every 2.5 seconds, starts the next match as soon as one ends, and carries on after a restart, whether anybody is watching or not. Only an administrator can pause it. No administrator account is published, and none is needed to try the features above.
 
@@ -121,7 +121,9 @@ Under each delivery of the commentary, an AI line describes the ball. It is writ
 - If no line can be written, the feed says "Not available for this ball." Nothing is made up instead.
 - On a phone, [the lines sit under the deliveries in the same way](docs/screenshots/ai-commentary-mobile.jpg).
 
-**Ask the Match** (<http://localhost:5173/ask>) answers questions about a match, such as "Who is the top scorer?" or "How many runs do they need?". Scores, rates and leaders are worked out by the application from the stored balls, and those questions are answered without an AI model at all. Other questions go to a model that may only explain the same data, and its answer is checked before anybody sees it. Questions about injuries, the future or anything the data does not hold are answered with "I can't verify that from the available match data." Asking needs an account: 10 questions in any 60 seconds.
+**Ask the Match** (<http://localhost:5173/ask>) answers questions about a match, such as "Who is the top scorer?", "How many runs do they need?" or "Who is winning?". Scores, rates, leaders and where the match stands are worked out by the application from the stored balls, and those questions are answered without an AI model at all. No side is called the winner before the match is completed. Other questions go to a model that may only explain the same data, and its answer is checked before anybody sees it. Questions about injuries, the future or anything the data does not hold are answered with "I can't verify that from the available match data." Asking needs an account: 10 questions in any 60 seconds.
+
+**Asking by voice.** In a browser with speech recognition, such as Chrome or Edge, a microphone button next to the field turns one spoken question into text. The text goes into the field, where the fan checks it and sends it like a typed question: nothing is sent by itself. The browser may send the audio to its maker's speech service; the application receives only the text. Browsers without speech recognition, such as Firefox, show no microphone button, and typing works everywhere.
 
 ![Ask the Match with an answer from the scorecard and one explained by the model](docs/screenshots/ask-desktop.jpg)
 
@@ -614,17 +616,27 @@ Run these from the repository root.
 
 ## Test results
 
-These are the latest recorded results, for commit `91f110f`, verified on 24 December 2026. They were recorded on the code of that commit before this documentation was updated, and were not run again for it. The commands above run them again.
+These are the latest recorded results, run on 25 December 2026 on commit `9de773c` together with the questions by voice and this documentation, before they were committed. The commands above run them again.
 
-| Check                                                      | Command                                                                      | Recorded result                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------- |
-| Unit, component and HTTP tests                             | `npm test`                                                                   | 947 passed (shared 123, backend 470, frontend 354) |
-| Integration tests on PostgreSQL                            | `npm run test:integration`                                                   | 442 passed                                         |
-| Browser tests, main suite, desktop and mobile Chromium     | `npm run test:e2e`                                                           | 76 of 76 passed                                    |
-| Browser tests, innings summary suite with a fast simulator | `npm run test:e2e` (its second part)                                         | 3 of 3 passed                                      |
-| Formatting, lint, type check and production build          | `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build` | Clean                                              |
+| Check                                                      | Command                                                                      | Recorded result                                      |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Unit, component and HTTP tests                             | `npm test`                                                                   | 1,022 passed (shared 123, backend 532, frontend 367) |
+| Integration tests on PostgreSQL                            | `npm run test:integration`                                                   | 460 passed                                           |
+| Browser tests, main suite, desktop and mobile Chromium     | `npm run test:e2e`                                                           | 78 of 78 passed                                      |
+| Browser tests, innings summary suite with a fast simulator | `npm run test:e2e` (its second part)                                         | 3 of 3 passed                                        |
+| Formatting, lint, type check and production build          | `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build` | Clean                                                |
+| Redis across processes; two API processes with real Redis  | `npm run test:redis`, `npm run test:multi-instance`                          | 6 of 6 passed; passed, 52 clients                    |
 
-The automated tests use a scripted model in place of Groq and never call it. The checks against the real Groq models, the load tests and the tests with a real Redis server were run separately, on the dates given with their results in [docs/testing.md](docs/testing.md), [docs/ai.md](docs/ai.md#what-has-been-verified) and [ARCHITECTURE.md](ARCHITECTURE.md#several-server-processes).
+The automated tests use a scripted model in place of Groq and never call it. The checks against the real Groq models and the load tests were run separately, on the dates given with their results, as were the earlier runs with a real Redis server, in [docs/testing.md](docs/testing.md), [docs/ai.md](docs/ai.md#what-has-been-verified) and [ARCHITECTURE.md](ARCHITECTURE.md#several-server-processes).
+
+## Known limitations
+
+- **One simulated match.** The teams, players and deliveries are generated by the server. There is no feed of real cricket data.
+- **Groq's free plan cannot keep up with every ball.** With `AI_COMMENTARY_MIN_INTERVAL_MS=12000`, lines come 10 to 25 seconds after their ball, and the quota for innings summaries lasts about 6 to 7 hours of non-stop play a day. A live competition needs a paid plan: see [docs/ai.md](docs/ai.md#known-limitations).
+- **The chat depends on the moderation model.** If Groq cannot be reached, no message is posted: see [docs/chat.md](docs/chat.md#known-limitations).
+- **The login token is kept in `localStorage`.** React and the chat render what users and models write as text only, and tokens expire after 8 hours, but an `HttpOnly` cookie would be safer: see [ARCHITECTURE.md](ARCHITECTURE.md#frontend).
+- **Questions by voice** need a browser with speech recognition. They are tested with a stand-in for it, in unit tests and in Chromium, but not with a real microphone in the automated tests.
+- **Not built:** push notifications for wickets, and an offline scorecard (PWA). Both need a service worker, and push notifications also need keys and stored subscriptions on the server.
 
 ## AI use in development
 

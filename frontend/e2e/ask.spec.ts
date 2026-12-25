@@ -82,6 +82,31 @@ async function expectNoSidewaysScrolling(page: Page) {
   expect(overflow).toBeLessThanOrEqual(0);
 }
 
+/**
+ * Stands in for the browser's speech recognition, which needs a microphone and the speech
+ * service of the browser's maker. It listens until the test calls `hear` in the page. Like the
+ * other scripts for the page, it is a string: the tests are typed without the DOM.
+ */
+const SPEECH_STAND_IN = `(() => {
+  let listening = null;
+  class StandIn {
+    onresult = null;
+    onerror = null;
+    onend = null;
+    start() { listening = this; }
+    stop() { listening = null; this.onend?.(); }
+    abort() { this.stop(); }
+  }
+  window.SpeechRecognition = StandIn;
+  window.webkitSpeechRecognition = StandIn;
+  window.hear = (transcript) => {
+    const recognizer = listening;
+    if (!recognizer) throw new Error('The page is not listening.');
+    recognizer.onresult?.({ results: [[{ transcript }]] });
+    recognizer.stop();
+  };
+})()`;
+
 test('a visitor is asked to log in before asking', async ({ page }) => {
   await page.goto('/ask?match=demo');
   await expect(page.getByText(/^Asking about/)).toBeVisible();
@@ -139,4 +164,34 @@ test('a fan is told when the assistant cannot answer, and cannot talk it out of 
     'I can only answer questions about this match, from its recorded data.',
   );
   await expectNoSidewaysScrolling(page);
+});
+
+// Sends nothing: the fan of these tests is close to the limit of questions a minute, and once it
+// is in the field, a spoken question is sent like the typed ones above.
+test('a fan can say a question, and checks it before sending it', async ({ page, token }) => {
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/ask')) asked.push(request.url());
+  });
+  await page.addInitScript(SPEECH_STAND_IN);
+  await logIn(page, token);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto('/ask?match=demo');
+  const field = page.getByRole('textbox', { name: 'Your question' });
+  await expect(field).toBeEnabled();
+
+  const voice = page.getByRole('button', { name: 'Ask by voice' });
+  const status = page.getByRole('status', { name: 'Voice question' });
+  await voice.click();
+  await expect(voice).toHaveAttribute('aria-pressed', 'true');
+  await expect(status).toHaveText('Listening. Ask your question.');
+  await page.evaluate(`hear(' Who is  winning? ')`);
+
+  await expect(field).toHaveValue('Who is winning?');
+  await expect(field).toBeFocused();
+  await expect(voice).toHaveAttribute('aria-pressed', 'false');
+  await expect(status).toHaveText('Your spoken question is in the field. Check it, then send it.');
+  await expect(page.getByRole('button', { name: 'Send question' })).toBeEnabled();
+  await expectNoSidewaysScrolling(page);
+  expect(asked).toEqual([]);
 });
